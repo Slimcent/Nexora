@@ -1,10 +1,28 @@
 <Solution>
-  <Folder Name="/docs/" />
-  <Folder Name="/docs/qrManager/" />
-  <Folder Name="/docs/qrManager/development/" />
-  <Folder Name="/docs/shared/" />
-  <Folder Name="/docs/subscriptionManagement/" />
-  <Folder Name="/docs/subscriptionManagement/development/" />
+  <Folder Name="/docs/">
+    <File Path="docs/README.md" />
+  </Folder>
+  <Folder Name="/docs/qrManager/">
+    <File Path="docs/qrManager/architecture.md" />
+    <File Path="docs/qrManager/decisions.md" />
+  </Folder>
+  <Folder Name="/docs/qrManager/development/">
+    <File Path="docs/qrManager/development/001-domain-design.md" />
+  </Folder>
+  <Folder Name="/docs/shared/">
+    <File Path="docs/shared/architecture.md" />
+    <File Path="docs/shared/decisions.md" />
+  </Folder>
+  <Folder Name="/docs/shared/development/">
+    <File Path="docs/shared/development/001-project-foundation.md" />
+  </Folder>
+  <Folder Name="/docs/subscriptionManagement/">
+    <File Path="docs/subscriptionManagement/architecture.md" />
+    <File Path="docs/subscriptionManagement/decisions.md" />
+  </Folder>
+  <Folder Name="/docs/subscriptionManagement/development/">
+    <File Path="docs/subscriptionManagement/development/001-domain-design.md" />
+  </Folder>
   <Folder Name="/src/" />
   <Folder Name="/src/QRManager/">
     <Project Path="src/QRManager/QRManager.Application/QRManager.Application.csproj" />
