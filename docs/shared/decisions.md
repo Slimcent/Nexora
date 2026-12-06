@@ -96,6 +96,14 @@ Documentation follows the same business boundaries as the source code and tests.
 
 ---
 
+## ADR-013: Shared Models Project
+
+**Decision**
+
+`Nexora.Models` holds clean entities, EF Core Fluent API configurations and shared model interfaces. `Entities` and `Configurations` each group files under Identity, SubscriptionManagement, Payments, QRManager, Menus, Auditing and Shared. `Interfaces` holds contracts such as `ITracker` for applicable tracked entities.
+
+Use explicit C# types, keep mapping attributes out of entities and use database lookup tables in place of C# enums. ADR-008 defines the identifier conventions. Application services and their interfaces remain in their respective modules.
+
 ## Implementation Status
 
 These decisions define the agreed architecture. The initial solution structure and API host exist; the persistence layer, domain services and related infrastructure remain under development.

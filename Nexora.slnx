@@ -27,16 +27,15 @@
   <Folder Name="/src/QRManager/">
     <Project Path="src/QRManager/QRManager.Application/QRManager.Application.csproj" />
     <Project Path="src/QRManager/QRManager.Interface/QRManager.Interface.csproj" />
-    <Project Path="src/QRManager/QRManager.Models/QRManager.Models.csproj" />
   </Folder>
   <Folder Name="/src/Shared/">
     <Project Path="src/Shared/Nexora.Api/Nexora.Api.csproj" />
     <Project Path="src/Shared/Nexora.Data/Nexora.Data.csproj" />
+    <Project Path="src/Shared/Nexora.Models/Nexora.Models.csproj" />
   </Folder>
   <Folder Name="/src/SubscriptionManagement/">
     <Project Path="src/SubscriptionManagement/SubscriptionManagement.Application/SubscriptionManagement.Application.csproj" />
     <Project Path="src/SubscriptionManagement/SubscriptionManagement.Interface/SubscriptionManagement.Interface.csproj" />
-    <Project Path="src/SubscriptionManagement/SubscriptionManagement.Models/SubscriptionManagement.Models.csproj" />
   </Folder>
   <Folder Name="/tests/" />
   <Folder Name="/tests/QRManager/">

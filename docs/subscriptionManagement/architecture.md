@@ -11,15 +11,14 @@ The module defines access to subscription-controlled capabilities and exposes co
 ```text
 SubscriptionManagement/
 ├── SubscriptionManagement.Application/
-├── SubscriptionManagement.Interface/
-└── SubscriptionManagement.Models/
+└── SubscriptionManagement.Interface/
 ```
 
 | Project | Responsibility |
 | --- | --- |
 | `SubscriptionManagement.Application` | Organisation, membership, subscription and entitlement operations |
 | `SubscriptionManagement.Interface` | Application service and persistence contracts |
-| `SubscriptionManagement.Models` | Domain entities, requests and responses |
+| `Nexora.Models` | SubscriptionManagement entities and Fluent API configurations in the shared Models project |
 
 HTTP endpoints are hosted by `Nexora.Api`. Persistence implementations are provided by `Nexora.Data`.
 
@@ -32,7 +31,7 @@ flowchart TB
     subgraph SubscriptionManagement
         APP["Application Services"]
         CONTRACTS["Service and Persistence Contracts"]
-        MODELS["Domain Models"]
+        MODELS["Nexora.Models (SubscriptionManagement)"]
     end
 
     DATA["Nexora.Data"]
