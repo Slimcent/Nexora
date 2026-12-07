@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 
-namespace Nexora.Data.Auditing;
+namespace Nexora.Data.Infrastructure.Auditing;
 
 public class PendingAuditEntry
 {

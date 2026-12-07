@@ -1,6 +1,8 @@
 using Nexora.Models.Entities.SubscriptionManagement;
 using Nexora.Models.Interfaces;
 
+namespace Nexora.Models.Entities.QRManager;
+
 public class OrganisationQrUsage : ITracker
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();

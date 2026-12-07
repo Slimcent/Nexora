@@ -5,8 +5,7 @@ using Nexora.Models.Entities.QRManager;
 
 namespace Nexora.Models.Configurations.QRManager;
 
-public class OrganisationQrUsageConfiguration
-    : IEntityTypeConfiguration<OrganisationQrUsage>
+public class OrganisationQrUsageConfiguration : IEntityTypeConfiguration<OrganisationQrUsage>
 {
     public void Configure(EntityTypeBuilder<OrganisationQrUsage> builder)
     {
