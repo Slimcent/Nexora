@@ -30,6 +30,8 @@ Ownership changes preserve this invariant.
 
 Platform administration is treated separately from organisation-level permissions.
 
+Use `ApplicationRoleClaim` for permissions on platform and organisation roles, and `ApplicationUserClaim` for direct platform claims. An `OrganisationUserPermission` grant applies through one organisation membership. The permission catalogue classifies operations through `RoleType`. Future assignment operations must validate scope and the authorisation handler must evaluate active grants in the requested tenant.
+
 ## SUB-005: Subscription Ownership
 
 **Decision:** Subscriptions belong to organisations.
@@ -72,6 +74,10 @@ The final expiry, cancellation and grace-period policies remain part of the subs
 
 **Rationale:** Subscription rules and state transitions remain independently testable before introducing external billing events.
 
+## SUB-011: Menu Visibility
+
+Platform and organisation menus have explicit scopes. Menu claims reference the permission catalogue and visibility follows effective permissions in the selected scope. Endpoints enforce authorisation independently.
+
 ## Implementation Status
 
-These decisions define the target domain design. The corresponding entities, services and database constraints have not yet been implemented.
+The organisation, membership, permission and menu models and Fluent API mappings are implemented. The DbContext, migrations, assignment services, transaction-level ownership checks and authorisation handler remain pending.

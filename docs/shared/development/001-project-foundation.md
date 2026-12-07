@@ -39,6 +39,6 @@ No build or automated test execution results have been recorded for this milesto
 
 ## Remaining Work
 
-Domain entities, application services, persistence configuration, business endpoints and automated tests remain under development.
+The [Identity foundation](../../subscriptionManagement/development/002-identity-foundation.md) adds Identity entities and their Fluent API mappings. Runtime Identity registration, the shared DbContext, business endpoints and automated tests remain under development.
 
 See [System Architecture](../architecture.md) and [Architectural Decisions](../decisions.md).

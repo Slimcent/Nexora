@@ -2,6 +2,17 @@
   <Folder Name="/docs/">
     <File Path="docs/README.md" />
   </Folder>
+  <Folder Name="/docs/database/">
+    <File Path="docs/database/README.md" />
+    <File Path="docs/database/auditing.md" />
+    <File Path="docs/database/idempotency.md" />
+    <File Path="docs/database/identity.md" />
+    <File Path="docs/database/menus.md" />
+    <File Path="docs/database/organisations.md" />
+    <File Path="docs/database/payments.md" />
+    <File Path="docs/database/qr-manager.md" />
+    <File Path="docs/database/subscriptions.md" />
+  </Folder>
   <Folder Name="/docs/qrManager/">
     <File Path="docs/qrManager/architecture.md" />
     <File Path="docs/qrManager/decisions.md" />
@@ -22,6 +33,8 @@
   </Folder>
   <Folder Name="/docs/subscriptionManagement/development/">
     <File Path="docs/subscriptionManagement/development/001-domain-design.md" />
+    <File Path="docs/subscriptionManagement/development/002-identity-foundation.md" />
+    <File Path="docs/subscriptionManagement/development/003-organisations-permissions-menus.md" />
   </Folder>
   <Folder Name="/src/" />
   <Folder Name="/src/QRManager/">

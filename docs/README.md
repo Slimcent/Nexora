@@ -17,6 +17,12 @@ Technical documentation for Nexora, covering system architecture, module design,
 | [Architecture](subscriptionManagement/architecture.md) | Organisations, memberships, authorisation, subscriptions and entitlements |
 | [Decisions](subscriptionManagement/decisions.md) | Subscription and organisation domain decisions |
 | [Domain Design](subscriptionManagement/development/001-domain-design.md) | Initial domain design and implementation status |
+| [Identity Foundation](subscriptionManagement/development/002-identity-foundation.md) | Identity entities, role scopes and persistence mappings |
+| [Organisations, Permissions and Menus](subscriptionManagement/development/003-organisations-permissions-menus.md) | Tenant, permission and navigation mappings |
+
+## Database
+
+The [database documentation](database/README.md) records entity mappings, constraints and the scope of future schema work.
 
 ## QRManager
 

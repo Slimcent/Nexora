@@ -243,4 +243,4 @@ Integration tests cover database persistence, public redirects, tenant isolation
 
 ## Implementation Status
 
-The QRManager project structure exists. QR entities, services, persistence, redirect endpoints and automated business tests remain under development.
+QR entities and Fluent API mappings are in place. The shared DbContext, migrations, transactional quota operations, generation services, redirect endpoints and automated business tests remain pending. See the [database mappings](../database/qr-manager.md) for configured constraints.

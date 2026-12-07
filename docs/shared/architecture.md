@@ -90,7 +90,9 @@ Nexora/
 │   │   ├── architecture.md
 │   │   ├── decisions.md
 │   │   └── development/
-│   │       └── 001-domain-design.md
+│   │       ├── 001-domain-design.md
+│   │       ├── 002-identity-foundation.md
+│   │       └── 003-organisations-permissions-menus.md
 │   │
 │   ├── qrManager/
 │   │   ├── architecture.md
@@ -104,6 +106,7 @@ Nexora/
 │   │   └── development/
 │   │       └── 001-project-foundation.md
 │   │
+│   ├── database/
 │   └── README.md
 │
 ├── .gitattributes
@@ -181,6 +184,7 @@ The test projects exist in the solution. Test cases, testing frameworks and infr
 | `docs/shared` | System architecture, shared decisions and development records |
 | `docs/subscriptionManagement` | Subscription domain architecture, decisions and development records |
 | `docs/qrManager` | QR management architecture, decisions and development records |
+| `docs/database` | Entity mappings, constraints and planned schema areas |
 
 Architecture documents describe the system structure and behaviour. Decision documents record technical choices and their rationale. Development records describe implemented functionality and verification results.
 
@@ -275,8 +279,13 @@ Tenant-owned QR records contain an organisation reference. Membership and owners
 
 ```mermaid
 erDiagram
-    USER ||--o{ MEMBERSHIP : has
-    ORGANISATION ||--o{ MEMBERSHIP : contains
+    APPLICATION_USER ||--o{ ORGANISATION_MEMBERSHIP : has
+    ORGANISATION ||--o{ ORGANISATION_MEMBERSHIP : contains
+    APPLICATION_ROLE ||--o{ ORGANISATION_MEMBERSHIP : assigned
+    ORGANISATION_MEMBERSHIP ||--o{ ORGANISATION_USER_PERMISSION : receives
+    PERMISSION ||--o{ ORGANISATION_USER_PERMISSION : grants
+    PERMISSION ||--o{ MENU_CLAIM : required_by
+    MENU ||--o{ MENU_CLAIM : has
 
     ORGANISATION ||--o{ SUBSCRIPTION : owns
     PLAN ||--o{ SUBSCRIPTION : defines
@@ -290,7 +299,7 @@ erDiagram
     QR_CODE ||--o{ QR_SCAN_RECORD : records
 ```
 
-This diagram represents logical domain relationships, not an implemented database schema.
+This diagram includes mapped relationships and planned subscription and QR relationships. See the [database documentation](../database/README.md) for mappings and schema status.
 
 An organisation maintains one current subscription, while historical subscriptions can be retained. Memberships associate users with organisations and their assigned access roles.
 
@@ -347,6 +356,8 @@ Subscription entitlements determine whether a feature is available under the org
 Public QR redirects do not require authentication. Redirect resolution validates the public code, QR status and configured website.
 
 Tenant isolation is enforced through application-level ownership checks and tenant-aware persistence operations.
+
+Platform and organisation menus share the permission catalogue. Future menu queries will use effective permissions in the selected scope. Endpoints require separate authorisation checks.
 
 ## 10. Testing Architecture
 
@@ -417,7 +428,7 @@ External billing integration will introduce payment-provider communication and w
 | Architecture | Modular Monolith |
 | Database | SQL Server — planned |
 | ORM | Entity Framework Core — planned |
-| Authentication | ASP.NET Core Identity — planned |
+| Authentication | ASP.NET Core Identity entities and mappings in place. Runtime integration planned. |
 | Unit Testing | xUnit — planned |
 | Integration Testing | xUnit and Testcontainers — planned |
 | Containerisation | Docker — planned |
@@ -438,10 +449,11 @@ The repository currently contains:
 - The ASP.NET Core API host.
 - OpenAPI and Swagger UI configuration.
 - The default weather-forecast example.
+- Identity entities, lookup and role seed definitions, tracking properties and EF Core mappings in `Nexora.Models`.
 - The root README and MIT licence.
 
-The application currently remains at the project foundation stage.
+The [database guide](../database/README.md) records the configured Identity, organisation, menu, subscription, payment, QR, idempotency and auditing models. The [auditing model](../database/auditing.md) records an event and its outcome, with an optional location row. Actor and target snapshots survive business record deletion. `Nexora.Data` contains the in-memory `PendingAuditEntry` helper for a future audit write path.
 
-Domain entities, application services, persistence configuration, business endpoints, database migrations and automated business tests have not yet been implemented in the inspected repository.
+The shared DbContext, migrations, audit capture and persistence, runtime authentication and authorisation, business services, endpoints and automated business tests remain pending.
 
 The architectural diagrams describe the intended design. Implementation details and verification results will be updated as development progresses.
