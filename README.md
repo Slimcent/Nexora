@@ -42,7 +42,7 @@ The solution is organised into three main areas:
 
 - **SubscriptionManagement** handles organisations, memberships, permissions, subscription plans, billing and feature access.
 - **QRManager** handles QR code generation, website updates, redirects and scan analytics.
-- **Shared** contains the API and database infrastructure used by both modules.
+- **Shared** contains the API host, database infrastructure and shared models project.
 
 ### Project Structure
 
@@ -51,17 +51,16 @@ Nexora/
 ├── src/
 │   ├── SubscriptionManagement/
 │   │   ├── SubscriptionManagement.Application/
-│   │   ├── SubscriptionManagement.Interface/
-│   │   └── SubscriptionManagement.Models/
+│   │   └── SubscriptionManagement.Interface/
 │   │
 │   ├── QRManager/
 │   │   ├── QRManager.Application/
-│   │   ├── QRManager.Interface/
-│   │   └── QRManager.Models/
+│   │   └── QRManager.Interface/
 │   │
 │   └── Shared/
 │       ├── Nexora.Api/
-│       └── Nexora.Data/
+│       ├── Nexora.Data/
+│       └── Nexora.Models/
 │
 ├── tests/
 │   ├── SubscriptionManagement/

@@ -11,15 +11,14 @@ It supports static and dynamic QR codes owned by organisations. Access to manage
 ```text
 QRManager/
 ├── QRManager.Application/
-├── QRManager.Interface/
-└── QRManager.Models/
+└── QRManager.Interface/
 ```
 
 | Project | Responsibility |
 | --- | --- |
 | `QRManager.Application` | QR generation, management, redirects and analytics |
 | `QRManager.Interface` | QR service and persistence contracts |
-| `QRManager.Models` | QR entities, requests and responses |
+| `Nexora.Models` | QRManager entities and Fluent API configurations in the shared Models project |
 
 HTTP endpoints are hosted by `Nexora.Api`. Persistence is provided by `Nexora.Data`.
 
@@ -33,7 +32,7 @@ flowchart TB
         APP["QR Application Services"]
         GEN["QR Image Generator"]
         CONTRACTS["Service and Persistence Contracts"]
-        MODELS["QR Domain Models"]
+        MODELS["Nexora.Models (QRManager)"]
     end
 
     SUB["SubscriptionManagement"]
@@ -83,7 +82,7 @@ erDiagram
 
 Each QR code belongs to one organisation.
 
-The QR usage table maintains one counter record per organisation once its counter is initialised. The organisation identifier uniquely identifies that record.
+The QR usage record may be absent until initialisation. After initialisation, each organisation has at most one usage record, uniquely identified by its organisation identifier.
 
 Dynamic QR codes have unique public codes separate from their internal entity identifiers.
 
@@ -244,4 +243,4 @@ Integration tests cover database persistence, public redirects, tenant isolation
 
 ## Implementation Status
 
-The QRManager project structure exists. QR entities, services, persistence, redirect endpoints and automated business tests remain under development.
+QR entities and Fluent API mappings are in place. The shared DbContext, migrations, transactional quota operations, generation services, redirect endpoints and automated business tests remain pending. See the [database mappings](../database/qr-manager.md) for configured constraints.

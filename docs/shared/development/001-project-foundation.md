@@ -17,7 +17,7 @@ The solution contains separate SubscriptionManagement and QRManager modules, sha
 | Shared | Nexora.Api, Nexora.Data |
 | Tests | Two SubscriptionManagement, two QRManager and one shared integration test project |
 
-The solution contains eight source projects and five test projects.
+The initial solution contained eight source projects and five test projects. The shared Models foundation subsequently replaced both module Models projects with `Nexora.Models`, bringing the current solution to seven source projects and five test projects. See [System Architecture](../architecture.md#3-solution-structure) for the current layout.
 
 ## API Foundation
 
@@ -39,6 +39,6 @@ No build or automated test execution results have been recorded for this milesto
 
 ## Remaining Work
 
-Domain entities, application services, persistence configuration, business endpoints and automated tests remain under development.
+The [Identity foundation](../../subscriptionManagement/development/002-identity-foundation.md) adds Identity entities and their Fluent API mappings. Runtime Identity registration, the shared DbContext, business endpoints and automated tests remain under development.
 
 See [System Architecture](../architecture.md) and [Architectural Decisions](../decisions.md).

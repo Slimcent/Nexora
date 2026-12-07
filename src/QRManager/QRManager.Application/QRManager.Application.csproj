@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\QRManager.Interface\QRManager.Interface.csproj" />
+    <ProjectReference Include="..\..\SubscriptionManagement\SubscriptionManagement.Interface\SubscriptionManagement.Interface.csproj" />
+    <ProjectReference Include="..\..\Shared\Nexora.Models\Nexora.Models.csproj" />
+  </ItemGroup>
 </Project>

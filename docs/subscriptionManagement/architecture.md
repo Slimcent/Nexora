@@ -11,15 +11,14 @@ The module defines access to subscription-controlled capabilities and exposes co
 ```text
 SubscriptionManagement/
 ├── SubscriptionManagement.Application/
-├── SubscriptionManagement.Interface/
-└── SubscriptionManagement.Models/
+└── SubscriptionManagement.Interface/
 ```
 
 | Project | Responsibility |
 | --- | --- |
 | `SubscriptionManagement.Application` | Organisation, membership, subscription and entitlement operations |
 | `SubscriptionManagement.Interface` | Application service and persistence contracts |
-| `SubscriptionManagement.Models` | Domain entities, requests and responses |
+| `Nexora.Models` | SubscriptionManagement entities and Fluent API configurations in the shared Models project |
 
 HTTP endpoints are hosted by `Nexora.Api`. Persistence implementations are provided by `Nexora.Data`.
 
@@ -32,7 +31,7 @@ flowchart TB
     subgraph SubscriptionManagement
         APP["Application Services"]
         CONTRACTS["Service and Persistence Contracts"]
-        MODELS["Domain Models"]
+        MODELS["Nexora.Models (SubscriptionManagement)"]
     end
 
     DATA["Nexora.Data"]
@@ -49,28 +48,30 @@ flowchart TB
 
 | Entity | Responsibility |
 | --- | --- |
-| User | Account identity and authentication |
+| ApplicationUser | Account identity and authentication |
 | Organisation | Tenant and subscription owner |
-| Membership | Association between a user and an organisation |
-| Role | Organisation-level access role |
-| Permission | Authorised business operation |
+| OrganisationMembership | User and organisation role assignment within one tenant |
+| ApplicationRole | Platform or organisation access role |
+| Permission | Operation catalogue entry classified by role type |
+| OrganisationUserPermission | Additional permission granted through a specific membership |
 | Plan | Subscription offering |
 | Feature | Subscription-controlled capability |
 | PlanEntitlement | Feature availability or limit assigned to a plan |
 | Subscription | Organisation subscription and lifecycle |
 | SubscriptionChange | Subscription change history |
 
-Authentication-related entities may use ASP.NET Core Identity.
+The Identity foundation implements `ApplicationUser`, `ApplicationRole`, `ApplicationUserRole`, `ApplicationUserClaim` and `ApplicationRoleClaim` in `Nexora.Models`, with numeric `UserType` and `RoleType` lookups. The [Identity foundation record](development/002-identity-foundation.md) describes the mappings and initial records.
 
 ## Entity Relationships
 
 ```mermaid
 erDiagram
-    USER ||--o{ MEMBERSHIP : has
-    ORGANISATION ||--o{ MEMBERSHIP : contains
-    ROLE ||--o{ MEMBERSHIP : assigned
-
-    ROLE }o--o{ PERMISSION : grants
+    APPLICATION_USER ||--o{ ORGANISATION_MEMBERSHIP : has
+    ORGANISATION ||--o{ ORGANISATION_MEMBERSHIP : contains
+    APPLICATION_ROLE ||--o{ ORGANISATION_MEMBERSHIP : assigned
+    APPLICATION_ROLE ||--o{ APPLICATION_ROLE_CLAIM : grants
+    ORGANISATION_MEMBERSHIP ||--o{ ORGANISATION_USER_PERMISSION : receives
+    PERMISSION ||--o{ ORGANISATION_USER_PERMISSION : grants
 
     ORGANISATION ||--o{ SUBSCRIPTION : owns
     PLAN ||--o{ SUBSCRIPTION : selected_by
@@ -81,7 +82,7 @@ erDiagram
     SUBSCRIPTION ||--o{ SUBSCRIPTION_CHANGE : records
 ```
 
-The relationships represent the proposed logical domain model. The implementation of role permissions and subscription history will be refined during entity design.
+The diagram includes implemented organisation, Identity, permission and subscription mappings. See the [database guide](../database/README.md) for configured constraints and pending runtime rules.
 
 Each organisation represents a tenant. Users may belong to multiple organisations through separate memberships, with permissions evaluated within the selected organisation.
 
@@ -118,6 +119,12 @@ flowchart TD
 ```
 
 Permission checks and subscription entitlements are separate application concerns.
+
+`ApplicationUserRole` is reserved for platform roles (SuperAdmin and Support), and `ApplicationUserClaim` represents direct platform claims. `OrganisationMembership` models assignments of Owner, Admin and Member within a tenant. `ApplicationRoleClaim` carries role permissions, and `OrganisationUserPermission` adds a direct grant through one membership. Persistence and services must enforce assignment scopes. The future handler must use the active membership for the requested tenant and filter inactive roles, claims and grants.
+
+## Menus
+
+Menus are classified as Platform or Organisation. `MenuClaim` links menu items to catalogue permissions, and `OrderId` orders siblings. Menu visibility will use effective permissions in the relevant scope. Endpoints require separate authorisation.
 
 ## Subscription Plans and Entitlements
 
@@ -179,7 +186,7 @@ The module does not manage QR code records or maintain QR usage counters.
 
 ## Data Integrity
 
-Database constraints and application transactions protect membership uniqueness, organisation ownership and current subscription consistency.
+The mapped SQL Server filtered indexes enforce one active membership per user and organisation and one current subscription per organisation once applied. Organisation role compatibility, final-owner protection and lifecycle transitions require future validation and transactional operations.
 
 Concurrent plan changes and quota reservations require coordinated validation of the effective entitlement.
 
@@ -191,4 +198,4 @@ Integration tests cover membership constraints, tenant isolation, persistence an
 
 ## Implementation Status
 
-The module's .NET 10 project structure exists. Domain entities, application services, persistence mappings and business tests remain under development.
+The entity mappings cover Identity, organisations, permissions, menus, plans, entitlements and subscription history. The shared DbContext, migrations, membership operations, authentication, permission evaluation and subscription services are pending.

@@ -96,6 +96,29 @@ Documentation follows the same business boundaries as the source code and tests.
 
 ---
 
+## ADR-013: Shared Models Project
+
+**Decision**
+
+`Nexora.Models` holds clean entities, EF Core Fluent API configurations and shared model interfaces. `Entities` and `Configurations` each group files under Identity, SubscriptionManagement, Payments, QRManager, Menus, Auditing and Shared. `Interfaces` holds contracts such as `ITracker` for applicable tracked entities.
+
+Use explicit C# types, keep mapping attributes out of entities and use database lookup tables in place of C# enums. ADR-008 defines the identifier conventions. Application services and their interfaces remain in their respective modules.
+
+Declare entity properties in this order:
+
+1. Primary key properties, including all parts of a composite key.
+2. Foreign key properties and other scalar properties.
+3. `ITracker` properties in this order: `Active`, `CreatedBy`, `UpdatedBy`, `CreatedAt`, `UpdatedAt`.
+4. Reference and collection navigation properties.
+
+For entities with inherited properties, apply this order to the declarations in the derived class.
+
+## ADR-014: Audit History
+
+`AuditTrail` stores event metadata and optional before-and-after JSON text. A required `AuditOutcome` classifies each event, and an optional `AuditLocation` stores IP-derived and device location details. Actor and target identifiers are snapshots without business-table foreign keys, so business record deletion preserves event history. Audit relationships use restricted deletes.
+
+`PendingAuditEntry` is an in-memory EF Core helper in `Nexora.Data`. The [auditing mappings](../database/auditing.md) are implemented. Event capture, retention and persistence services are future work.
+
 ## Implementation Status
 
 These decisions define the agreed architecture. The initial solution structure and API host exist; the persistence layer, domain services and related infrastructure remain under development.
