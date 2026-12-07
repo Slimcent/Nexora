@@ -128,4 +128,5 @@ Platform and organisation menus have explicit scopes. Menu claims reference the 
 | --- | --- |
 | Organisation, membership, permission, menu and subscription mappings | Implemented |
 | Assignment scope, tenant authorisation and transaction-level owner protection | Design specified |
-| `NexoraDbContext`, migrations and assignment, authorisation and billing services | Not implemented |
+| Shared `NexoraDbContext` and SQL Server registration | Implemented |
+| Migrations and assignment, authorisation and billing services | Not implemented |

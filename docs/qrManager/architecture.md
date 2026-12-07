@@ -247,7 +247,8 @@ The integration test design covers database persistence, public redirects, tenan
 | --- | --- |
 | QR entities, type seeds and Fluent API mappings | Implemented |
 | QR generation, redirects, quota transactions and scan reporting | Design specified |
-| `NexoraDbContext`, migrations, runtime services, routes and automated business test cases | Not implemented |
+| Shared `NexoraDbContext` and SQL Server registration | Implemented |
+| Migrations, QR runtime services, routes and automated business test cases | Not implemented |
 | Cache adoption, detailed analytics, retention and automated-traffic handling | Unspecified |
 
 The [database guide](../database/qr-manager.md) records configured constraints.

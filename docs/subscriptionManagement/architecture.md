@@ -202,5 +202,6 @@ The integration test design covers membership constraints, tenant isolation, per
 | --- | --- |
 | Identity, organisation, permission, menu and subscription mappings | Implemented |
 | Membership operations, tenant authorisation, entitlements and subscription transitions | Design specified |
-| `NexoraDbContext`, migrations, runtime services and automated business test cases | Not implemented |
+| Shared `NexoraDbContext` and SQL Server registration | Implemented |
+| Migrations, module runtime services and automated business test cases | Not implemented |
 | Scheduled cancellation, reactivation, grace periods and provider-driven transitions | Unspecified |

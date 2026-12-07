@@ -159,11 +159,14 @@ Entity declarations use explicit C# types. Fluent API contains mapping configura
 Entity property declarations follow this order.
 
 1. Primary key properties, including all parts of a composite key.
-2. Foreign key properties and other scalar properties.
-3. `ITracker` properties ordered as `Active`, `CreatedBy`, `UpdatedBy`, `CreatedAt` and `UpdatedAt`.
-4. Reference and collection navigation properties.
+2. Foreign key properties.
+3. Other scalar properties.
+4. `ITracker` properties ordered as `Active`, `CreatedBy`, `UpdatedBy`, `CreatedAt` and `UpdatedAt`.
+5. Reference and collection navigation properties.
 
 For inherited entities, the ordering applies to declarations in the derived class.
+
+Classes use traditional declarations with inheritance clauses on the same line. Constructor declarations, parameters and base constructor calls occupy one line. Entity defaults use property initialisers.
 
 ## ADR-014: Audit History
 
@@ -176,5 +179,7 @@ For inherited entities, the ordering applies to declarations in the derived clas
 | Component | Status |
 | --- | --- |
 | Modular solution structure, API host, entity mappings and in-memory audit helper | Implemented |
-| `NexoraDbContext`, Repository, Unit of Work, audit capture and tenant-aware operations | Design specified |
-| Persistence runtime, migrations, audit processing and executable business tests | Not implemented |
+| `NexoraDbContext`, SQL Server registration, automatic tracking and shared persistence tests | Implemented |
+| Repository, Unit of Work and explicit transactions | Implemented |
+| Audit capture and tenant-aware operations | Design specified |
+| Migrations, audit processing and module business tests | Not implemented |

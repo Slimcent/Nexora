@@ -86,6 +86,15 @@ Nexora/
 │   │
 │   └── Shared/
 │       └── Nexora.IntegrationTests/
+│           ├── Data/
+│           │   ├── Context/
+│           │   ├── Extensions/
+│           │   ├── Infrastructure/Tracking/
+│           │   ├── Repository/
+│           │   └── UnitOfWork/
+│           └── Unit/Models/
+│               ├── Extensions/
+│               └── Pagination/
 │
 ├── docs/
 │   ├── subscriptionManagement/
@@ -176,9 +185,9 @@ flowchart TB
 | `SubscriptionManagement.IntegrationTests` | Subscription persistence, constraints and database behaviour |
 | `QRManager.UnitTests` | QR generation, website validation, regeneration and quota rules |
 | `QRManager.IntegrationTests` | QR persistence, redirects, transactions and concurrency |
-| `Nexora.IntegrationTests` | Shared API behaviour and cross-module integration |
+| `Nexora.IntegrationTests` | Shared data integration under `Data/` and isolated model extension tests under `Unit/` |
 
-The five test projects are scaffolds.
+The shared project covers context configuration, tracking, Repository and Unit of Work. The four module test projects remain scaffolds.
 
 ### 4.3 Documentation
 
@@ -257,7 +266,7 @@ Protected organisation resources are accessed within the authenticated user's au
 
 ## 7. Data Architecture
 
-`NexoraDbContext` is the shared EF Core context in the persistence design, backed by one SQL Server database.
+`NexoraDbContext` is the shared Identity-backed EF Core context. `Nexora.Data` registers it with the SQL Server provider, resolves the current user through `ICurrentUser` and applies tracking metadata during saves. [Persistence foundation](data/README.md)
 
 Modules own their domain rules. `Nexora.Models` groups entities and Fluent API configurations by domain, with shared model interfaces under `Interfaces`. `Nexora.Data` provides the shared context and persistence implementations.
 
@@ -362,36 +371,28 @@ Platform and organisation menus share the permission catalogue. Menu queries res
 
 ## 10. Testing Architecture
 
-Testing follows the same business boundaries as the source projects.
+Shared integration tests mirror the components in `Nexora.Data`. Claims-extension and pagination unit tests are grouped separately under `Unit/Models` in the shared project. QRManager and SubscriptionManagement retain their respective unit and integration test projects.
 
 ```mermaid
 flowchart TB
-    subgraph Unit["Unit Tests"]
-        SU["SubscriptionManagement.UnitTests"]
-        QU["QRManager.UnitTests"]
+    subgraph Shared["Nexora.IntegrationTests"]
+        UNIT["Unit/Models"]
+        DATA["Data"]
+        DATA --> CTX["Context"]
+        DATA --> EXT["Extensions"]
+        DATA --> TRK["Infrastructure/Tracking"]
+        DATA --> REPO["Repository"]
+        DATA --> UOW["UnitOfWork"]
     end
 
-    subgraph Integration["Integration Tests"]
-        SI["SubscriptionManagement.IntegrationTests"]
-        QI["QRManager.IntegrationTests"]
-        NI["Nexora.IntegrationTests"]
-    end
-
-    SU --> SB["Subscription Business Rules"]
-    QU --> QB["QR Business Rules"]
-
-    SI --> DB[("SQL Server Testcontainers")]
-    QI --> DB
-
-    NI --> API["Nexora.Api"]
-    API --> DB
+    CTX --> MODEL["SQL Server model and DDL"]
+    EXT --> SQLITE
+    TRK --> SQLITE[("SQLite database per test")]
+    REPO --> SQLITE
+    UOW --> SQLITE
 ```
 
-The unit test design covers business decisions and isolated application behaviour.
-
-Integration testing covers persistence, API responses, database constraints, tenant isolation, transaction rollback and concurrency.
-
-The integration test design uses xUnit with SQL Server Testcontainers.
+Each relational test owns an in-memory SQLite connection and arranges its own records. Context tests validate the SQL Server model and generated DDL without opening a server connection. SQL Server Testcontainers and executable module-specific tests remain design items. [Shared data test responsibilities](data/README.md#tests)
 
 ## 11. Deployment Architecture
 
@@ -444,7 +445,8 @@ The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNet
 | --- | --- |
 | .NET 10 solution, project references, API host, development OpenAPI and Swagger UI, and `GET /weatherforecast` | Implemented |
 | Entity models, Fluent API mappings and the `PendingAuditEntry` helper | Implemented |
-| `NexoraDbContext`, Repository, Unit of Work and transaction coordination | Design specified |
-| Persistence runtime, migrations, runtime authentication, business endpoints and automated test cases | Not implemented |
+| `NexoraDbContext`, SQL Server registration, entity tracking and shared persistence tests | Implemented |
+| Repository, Unit of Work and explicit transaction coordination | Implemented |
+| Migrations, runtime authentication, business endpoints and module business test cases | Not implemented |
 
 The [database guide](../database/README.md) records the configured schema. The [auditing guide](../database/auditing.md) describes event outcomes, optional locations and durable actor and target snapshots.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Nexora’s persistence architecture uses a single SQL Server database. `Nexora.Models` defines entities and Fluent API mappings. `Nexora.Data` owns the persistence boundary and the design for the shared `NexoraDbContext`.
+Nexora’s persistence architecture uses a single SQL Server database. `Nexora.Models` defines entities and Fluent API mappings. `Nexora.Data` owns `NexoraDbContext`, SQL Server registration and automatic entity tracking. [Persistence foundation](../shared/data/README.md)
 
 Column types use SQL Server mappings. Required or nullable status follows Fluent API and nullable reference type declarations. Tables and diagrams identify configured keys. EF Core can add supporting foreign-key indexes by convention.
 
@@ -36,5 +36,6 @@ Other timestamp columns follow their individual mappings.
 | Component | Status |
 | --- | --- |
 | Entity definitions and mappings | Implemented. The repository configures 37 tables, including Identity login and provider token types. |
-| `NexoraDbContext`, automatic tracking updates and generated migrations | Not implemented |
+| `NexoraDbContext` and automatic tracking updates | Implemented |
+| Generated migrations | Not implemented |
 | Deployed tables | Unverified. The guides describe the configured schema. |
