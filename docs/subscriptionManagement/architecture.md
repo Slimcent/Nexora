@@ -2,7 +2,7 @@
 
 ## Overview
 
-SubscriptionManagement manages organisation accounts, memberships, authorisation, subscription plans and feature entitlements within Nexora.
+SubscriptionManagement defines organisation accounts, memberships, authorisation, subscription plans and feature entitlements.
 
 The module defines access to subscription-controlled capabilities and exposes contracts consumed by QRManager.
 
@@ -23,6 +23,8 @@ SubscriptionManagement/
 HTTP endpoints are hosted by `Nexora.Api`. Persistence implementations are provided by `Nexora.Data`.
 
 ## Component Architecture
+
+The diagram presents the module design. Runtime component status is summarised below.
 
 ```mermaid
 flowchart TB
@@ -66,27 +68,27 @@ The Identity foundation implements `ApplicationUser`, `ApplicationRole`, `Applic
 
 ```mermaid
 erDiagram
-    APPLICATION_USER ||--o{ ORGANISATION_MEMBERSHIP : has
-    ORGANISATION ||--o{ ORGANISATION_MEMBERSHIP : contains
-    APPLICATION_ROLE ||--o{ ORGANISATION_MEMBERSHIP : assigned
-    APPLICATION_ROLE ||--o{ APPLICATION_ROLE_CLAIM : grants
-    ORGANISATION_MEMBERSHIP ||--o{ ORGANISATION_USER_PERMISSION : receives
-    PERMISSION ||--o{ ORGANISATION_USER_PERMISSION : grants
+    ApplicationUser ||..o{ OrganisationMembership : has
+    Organisation ||..o{ OrganisationMembership : contains
+    ApplicationRole ||..o{ OrganisationMembership : assigned
+    ApplicationRole ||..o{ ApplicationRoleClaim : grants
+    OrganisationMembership ||--o{ OrganisationUserPermission : receives
+    Permission ||--o{ OrganisationUserPermission : grants
 
-    ORGANISATION ||--o{ SUBSCRIPTION : owns
-    PLAN ||--o{ SUBSCRIPTION : selected_by
+    Organisation ||..o{ Subscription : owns
+    Plan ||..o{ Subscription : selected_by
 
-    PLAN ||--o{ PLAN_ENTITLEMENT : defines
-    FEATURE ||--o{ PLAN_ENTITLEMENT : configures
+    Plan ||--o{ PlanEntitlement : defines
+    Feature ||--o{ PlanEntitlement : configures
 
-    SUBSCRIPTION ||--o{ SUBSCRIPTION_CHANGE : records
+    Subscription ||..o{ SubscriptionChange : records
 ```
 
-The diagram includes implemented organisation, Identity, permission and subscription mappings. See the [database guide](../database/README.md) for configured constraints and pending runtime rules.
+The diagram includes implemented organisation, Identity, permission and subscription mappings. See the [database guide](../database/README.md) for configured constraints and business rules.
 
 Each organisation represents a tenant. Users may belong to multiple organisations through separate memberships, with permissions evaluated within the selected organisation.
 
-An organisation maintains one current subscription, while historical subscriptions remain available for reference and auditing.
+The subscription mapping permits at most one current subscription per organisation and retains historical records.
 
 ## Organisation Management
 
@@ -120,17 +122,17 @@ flowchart TD
 
 Permission checks and subscription entitlements are separate application concerns.
 
-`ApplicationUserRole` is reserved for platform roles (SuperAdmin and Support), and `ApplicationUserClaim` represents direct platform claims. `OrganisationMembership` models assignments of Owner, Admin and Member within a tenant. `ApplicationRoleClaim` carries role permissions, and `OrganisationUserPermission` adds a direct grant through one membership. Persistence and services must enforce assignment scopes. The future handler must use the active membership for the requested tenant and filter inactive roles, claims and grants.
+`ApplicationUserRole` is reserved for platform roles (SuperAdmin and Support), and `ApplicationUserClaim` represents direct platform claims. `OrganisationMembership` models assignments of Owner, Admin and Member within a tenant. `ApplicationRoleClaim` carries role permissions, and `OrganisationUserPermission` adds a direct grant through one membership. Assignment operations validate scope. Organisation authorisation resolves the active membership for the requested tenant and evaluates active roles, claims and grants.
 
 ## Menus
 
-Menus are classified as Platform or Organisation. `MenuClaim` links menu items to catalogue permissions, and `OrderId` orders siblings. Menu visibility will use effective permissions in the relevant scope. Endpoints require separate authorisation.
+Menus are classified as Platform or Organisation. `MenuClaim` links menu items to catalogue permissions, and `OrderId` orders siblings. Menu visibility uses effective permissions in the relevant scope. Endpoints require separate authorisation.
 
 ## Subscription Plans and Entitlements
 
 Plans define capabilities and limits through configurable entitlements.
 
-Example feature identifiers:
+Illustrative feature identifiers
 
 ```text
 qr.static.max_count
@@ -160,8 +162,6 @@ stateDiagram-v2
     Active --> Expired: End of term
 ```
 
-The lifecycle is a proposed model. Scheduled cancellation, reactivation, grace periods and payment-provider transitions will be finalised during implementation.
-
 An active subscription scheduled for cancellation can remain effective until the end of its paid period.
 
 ## Integration with QRManager
@@ -186,16 +186,21 @@ The module does not manage QR code records or maintain QR usage counters.
 
 ## Data Integrity
 
-The mapped SQL Server filtered indexes enforce one active membership per user and organisation and one current subscription per organisation once applied. Organisation role compatibility, final-owner protection and lifecycle transitions require future validation and transactional operations.
+The mapped SQL Server filtered indexes enforce one active membership per user and organisation and one current subscription per organisation once applied. Assignment validation and transactions preserve role compatibility, final-owner protection and valid lifecycle transitions.
 
 Concurrent plan changes and quota reservations require coordinated validation of the effective entitlement.
 
 ## Testing
 
-Unit tests cover organisation rules, permissions, entitlement evaluation and subscription transitions.
+The unit test design covers organisation rules, permissions, entitlement evaluation and subscription transitions.
 
-Integration tests cover membership constraints, tenant isolation, persistence and concurrent subscription operations.
+The integration test design covers membership constraints, tenant isolation, persistence and concurrent subscription operations.
 
 ## Implementation Status
 
-The entity mappings cover Identity, organisations, permissions, menus, plans, entitlements and subscription history. The shared DbContext, migrations, membership operations, authentication, permission evaluation and subscription services are pending.
+| Component | Status |
+| --- | --- |
+| Identity, organisation, permission, menu and subscription mappings | Implemented |
+| Membership operations, tenant authorisation, entitlements and subscription transitions | Design specified |
+| `NexoraDbContext`, migrations, runtime services and automated business test cases | Not implemented |
+| Scheduled cancellation, reactivation, grace periods and provider-driven transitions | Unspecified |

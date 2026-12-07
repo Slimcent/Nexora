@@ -2,7 +2,7 @@
 
 ## Overview
 
-QRManager provides QR code generation, management, website updates, redirects and scan analytics.
+QRManager defines organisation-owned QR resources, website management, redirects, quota accounting and scan analytics.
 
 It supports static and dynamic QR codes owned by organisations. Access to management operations is governed by organisation permissions and subscription entitlements.
 
@@ -23,6 +23,8 @@ QRManager/
 HTTP endpoints are hosted by `Nexora.Api`. Persistence is provided by `Nexora.Data`.
 
 ## Component Architecture
+
+The diagram presents the module design. Runtime component status is summarised below.
 
 ```mermaid
 flowchart TB
@@ -75,14 +77,14 @@ Dynamic QR codes encode a stable managed URL that resolves to the current websit
 
 ```mermaid
 erDiagram
-    ORGANISATION ||--o{ QR_CODE : owns
-    ORGANISATION ||--o| ORGANISATION_QR_USAGE : maintains
-    QR_CODE ||--o{ QR_SCAN_RECORD : records
+    Organisation ||..o{ QrCode : owns
+    Organisation ||..o| OrganisationQrUsage : maintains
+    QrCode ||..o{ QrScanRecord : records
 ```
 
 Each QR code belongs to one organisation.
 
-The QR usage record may be absent until initialisation. After initialisation, each organisation has at most one usage record, uniquely identified by its organisation identifier.
+The QR usage record may be absent until initialisation. Each usage row has a separate `Id`. A unique `OrganisationId` foreign key limits the table to one row per organisation.
 
 Dynamic QR codes have unique public codes separate from their internal entity identifiers.
 
@@ -204,13 +206,13 @@ Dynamic QR redirects provide scan activity for reporting.
 
 Scan records and analytics counters are separate from QR creation counters.
 
-Initial reporting covers scan totals and activity over selected periods. Detailed analytics, visitor-data retention and automated-traffic handling will be defined during implementation.
+The reporting design covers scan totals and activity over selected periods.
 
 Analytics failures are isolated from redirect availability where feasible.
 
 ## Performance and Caching
 
-The initial redirect implementation uses indexed SQL Server lookups.
+The baseline redirect design uses indexed SQL Server lookups.
 
 ```mermaid
 flowchart TD
@@ -222,8 +224,6 @@ flowchart TD
     D --> E["Cache Result"]
     E --> F
 ```
-
-The caching flow represents a future optimisation.
 
 Cache invalidation is required when websites or QR statuses change. SQL Server remains the source of truth.
 
@@ -237,10 +237,17 @@ Public QR identifiers are unique and independent of internal database identifier
 
 ## Testing
 
-Unit tests cover QR generation, website validation, regeneration, redirect decisions and quota rules.
+The unit test design covers QR generation, website validation, regeneration, redirect decisions and quota rules.
 
-Integration tests cover database persistence, public redirects, tenant isolation, transaction rollback, concurrent quota reservations and count consistency.
+The integration test design covers database persistence, public redirects, tenant isolation, transaction rollback, concurrent quota reservations and count consistency.
 
 ## Implementation Status
 
-QR entities and Fluent API mappings are in place. The shared DbContext, migrations, transactional quota operations, generation services, redirect endpoints and automated business tests remain pending. See the [database mappings](../database/qr-manager.md) for configured constraints.
+| Component | Status |
+| --- | --- |
+| QR entities, type seeds and Fluent API mappings | Implemented |
+| QR generation, redirects, quota transactions and scan reporting | Design specified |
+| `NexoraDbContext`, migrations, runtime services, routes and automated business test cases | Not implemented |
+| Cache adoption, detailed analytics, retention and automated-traffic handling | Unspecified |
+
+The [database guide](../database/qr-manager.md) records configured constraints.

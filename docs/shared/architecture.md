@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-Nexora is a multi-tenant SaaS application for creating, managing and tracking static and dynamic QR codes. It supports organisation-based access, subscription plans, feature entitlements and usage limits.
+Nexora is a modular monolith for organisation-scoped management of static and dynamic QR codes. The architecture combines membership-based access, subscription entitlements and usage limits.
 
 The solution follows a **modular monolith architecture**, with two business modules sharing a single ASP.NET Core API and persistence infrastructure.
 
@@ -10,9 +10,11 @@ The solution follows a **modular monolith architecture**, with two business modu
 - **QRManager** manages QR code generation, website updates, redirects, usage counters and scan analytics.
 - **Shared** contains the API host and database infrastructure used by both modules.
 
-The solution targets .NET 10. SQL Server and Entity Framework Core are the planned persistence technologies.
+The solution targets .NET 10. The persistence design uses SQL Server and Entity Framework Core.
 
 ## 2. System Architecture
+
+The diagram presents the target runtime topology. Implementation status is summarised at the end of this document.
 
 ```mermaid
 flowchart TB
@@ -149,6 +151,7 @@ flowchart TB
     DOC --> SD["SubscriptionManagement Documentation"]
     DOC --> QD["QRManager Documentation"]
     DOC --> AD["Shared Documentation"]
+    DOC --> DD["Database Documentation"]
 ```
 
 ## 4. Project Responsibilities
@@ -162,12 +165,12 @@ flowchart TB
 | `QRManager.Application` | QR code generation, website management, redirects and analytics |
 | `QRManager.Interface` | QR management service and persistence contracts |
 | `Nexora.Api` | HTTP endpoints, middleware, authentication configuration and dependency injection |
-| `Nexora.Data` | EF Core DbContext, repositories, transactions and migrations |
+| `Nexora.Data` | `NexoraDbContext`, Repository, Unit of Work, transactions and migrations |
 | `Nexora.Models` | Domain entities, EF Core Fluent API configurations and shared model interfaces |
 
 ### 4.2 Test Projects
 
-| Project | Coverage |
+| Project | Design coverage |
 | --- | --- |
 | `SubscriptionManagement.UnitTests` | Subscription rules, entitlements, memberships and permissions |
 | `SubscriptionManagement.IntegrationTests` | Subscription persistence, constraints and database behaviour |
@@ -175,7 +178,7 @@ flowchart TB
 | `QRManager.IntegrationTests` | QR persistence, redirects, transactions and concurrency |
 | `Nexora.IntegrationTests` | Shared API behaviour and cross-module integration |
 
-The test projects exist in the solution. Test cases, testing frameworks and infrastructure will be added during implementation.
+The five test projects are scaffolds.
 
 ### 4.3 Documentation
 
@@ -184,7 +187,7 @@ The test projects exist in the solution. Test cases, testing frameworks and infr
 | `docs/shared` | System architecture, shared decisions and development records |
 | `docs/subscriptionManagement` | Subscription domain architecture, decisions and development records |
 | `docs/qrManager` | QR management architecture, decisions and development records |
-| `docs/database` | Entity mappings, constraints and planned schema areas |
+| `docs/database` | Entity mappings, constraints and schema status |
 
 Architecture documents describe the system structure and behaviour. Decision documents record technical choices and their rationale. Development records describe implemented functionality and verification results.
 
@@ -223,17 +226,15 @@ flowchart TB
     DATA --> MODELS
 ```
 
-Nexora.Api acts as the composition root, registering application services and persistence implementations through dependency injection.
+`Nexora.Api` is the composition root for application services and persistence registrations.
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 
-Nexora.Data implements the persistence contracts required by both modules.
-
-The diagram reflects the project references in the solution. Service registration and persistence implementations remain planned.
+The diagram reflects the project references in the solution. `Nexora.Data` is the persistence boundary for contracts owned by both modules.
 
 ## 6. Application Request Flow
 
-Protected operations follow the application's authentication, authorisation and business validation boundaries.
+The request design separates authentication, tenant authorisation, domain validation and persistence.
 
 ```mermaid
 flowchart TD
@@ -256,7 +257,7 @@ Protected organisation resources are accessed within the authenticated user's au
 
 ## 7. Data Architecture
 
-The target persistence design uses one SQL Server database and a shared EF Core DbContext.
+`NexoraDbContext` is the shared EF Core context in the persistence design, backed by one SQL Server database.
 
 Modules own their domain rules. `Nexora.Models` groups entities and Fluent API configurations by domain, with shared model interfaces under `Interfaces`. `Nexora.Data` provides the shared context and persistence implementations.
 
@@ -279,31 +280,31 @@ Tenant-owned QR records contain an organisation reference. Membership and owners
 
 ```mermaid
 erDiagram
-    APPLICATION_USER ||--o{ ORGANISATION_MEMBERSHIP : has
-    ORGANISATION ||--o{ ORGANISATION_MEMBERSHIP : contains
-    APPLICATION_ROLE ||--o{ ORGANISATION_MEMBERSHIP : assigned
-    ORGANISATION_MEMBERSHIP ||--o{ ORGANISATION_USER_PERMISSION : receives
-    PERMISSION ||--o{ ORGANISATION_USER_PERMISSION : grants
-    PERMISSION ||--o{ MENU_CLAIM : required_by
-    MENU ||--o{ MENU_CLAIM : has
+    ApplicationUser ||..o{ OrganisationMembership : has
+    Organisation ||..o{ OrganisationMembership : contains
+    ApplicationRole ||..o{ OrganisationMembership : assigned
+    OrganisationMembership ||--o{ OrganisationUserPermission : receives
+    Permission ||--o{ OrganisationUserPermission : grants
+    Permission ||..o{ MenuClaim : required_by
+    Menu ||..o{ MenuClaim : has
 
-    ORGANISATION ||--o{ SUBSCRIPTION : owns
-    PLAN ||--o{ SUBSCRIPTION : defines
+    Organisation ||..o{ Subscription : owns
+    Plan ||..o{ Subscription : defines
 
-    PLAN ||--o{ PLAN_ENTITLEMENT : contains
-    FEATURE ||--o{ PLAN_ENTITLEMENT : configures
+    Plan ||--o{ PlanEntitlement : contains
+    Feature ||--o{ PlanEntitlement : configures
 
-    ORGANISATION ||--o{ QR_CODE : owns
-    ORGANISATION ||--o| ORGANISATION_QR_USAGE : maintains
+    Organisation ||..o{ QrCode : owns
+    Organisation ||..o| OrganisationQrUsage : maintains
 
-    QR_CODE ||--o{ QR_SCAN_RECORD : records
+    QrCode ||..o{ QrScanRecord : records
 ```
 
-This diagram includes mapped relationships and planned subscription and QR relationships. See the [database documentation](../database/README.md) for mappings and schema status.
+The diagram summarises mapped relationships. The [database documentation](../database/README.md) records the table definitions and schema status.
 
-An organisation maintains one current subscription, while historical subscriptions can be retained. Memberships associate users with organisations and their assigned access roles.
+The subscription mapping permits at most one current subscription per organisation and supports historical records. Memberships associate users with organisations and their assigned access roles.
 
-The QR usage record may be absent until initialisation. After initialisation, each organisation has at most one usage record, with separate counts for static and dynamic QR codes.
+The QR usage record may be absent until initialisation. A unique organisation foreign key limits the table to one row per tenant. Separate counters track static and dynamic codes.
 
 ## 8. Transaction Management
 
@@ -347,7 +348,7 @@ Transaction coordination also accounts for subscription changes that affect the 
 
 ## 9. Security Architecture
 
-Nexora's planned security model combines authentication, organisation-scoped authorisation and subscription entitlements.
+The security architecture combines authentication, organisation-scoped authorisation and subscription entitlements.
 
 Authentication establishes user identity. Membership and permission validation determine access to organisation resources.
 
@@ -357,7 +358,7 @@ Public QR redirects do not require authentication. Redirect resolution validates
 
 Tenant isolation is enforced through application-level ownership checks and tenant-aware persistence operations.
 
-Platform and organisation menus share the permission catalogue. Future menu queries will use effective permissions in the selected scope. Endpoints require separate authorisation checks.
+Platform and organisation menus share the permission catalogue. Menu queries resolve visibility from effective permissions in the selected scope. Endpoints require separate authorisation checks.
 
 ## 10. Testing Architecture
 
@@ -386,11 +387,11 @@ flowchart TB
     API --> DB
 ```
 
-Unit testing covers business decisions and isolated application behaviour.
+The unit test design covers business decisions and isolated application behaviour.
 
 Integration testing covers persistence, API responses, database constraints, tenant isolation, transaction rollback and concurrency.
 
-SQL Server Testcontainers is the planned integration-testing infrastructure.
+The integration test design uses xUnit with SQL Server Testcontainers.
 
 ## 11. Deployment Architecture
 
@@ -412,11 +413,11 @@ flowchart TB
     DATA --> DB[("SQL Server")]
 ```
 
-Both modules run within the same application process.
+The deployment topology places both modules in the same application process.
 
-Dynamic QR redirects use indexed database lookups in the initial design. Caching, background analytics processing and additional application instances are future scaling options.
+Dynamic redirect resolution starts with indexed database lookups. Cache adoption, background analytics and additional instances depend on workload.
 
-External billing integration will introduce payment-provider communication and webhook processing without changing the existing module boundaries.
+The billing integration design places provider communication and webhook processing within the existing module boundaries.
 
 ## 12. Technology Stack
 
@@ -426,34 +427,24 @@ External billing integration will introduce payment-provider communication and w
 | Framework | .NET 10 |
 | API | ASP.NET Core |
 | Architecture | Modular Monolith |
-| Database | SQL Server — planned |
-| ORM | Entity Framework Core — planned |
-| Authentication | ASP.NET Core Identity entities and mappings in place. Runtime integration planned. |
-| Unit Testing | xUnit — planned |
-| Integration Testing | xUnit and Testcontainers — planned |
-| Containerisation | Docker — planned |
-| CI/CD | GitHub Actions — planned |
-| Observability | OpenTelemetry — planned |
+| Database | SQL Server |
+| ORM | Entity Framework Core |
+| Authentication | ASP.NET Core Identity |
+| Unit Testing | xUnit |
+| Integration Testing | xUnit and Testcontainers |
+| Containerisation | Docker |
+| CI/CD | GitHub Actions |
+| Observability | OpenTelemetry |
 
 The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNetCore.SwaggerUI.
 
-Additional technologies will be recorded as they are introduced.
-
 ## 13. Implementation Status
 
-The repository currently contains:
+| Component | Status |
+| --- | --- |
+| .NET 10 solution, project references, API host, development OpenAPI and Swagger UI, and `GET /weatherforecast` | Implemented |
+| Entity models, Fluent API mappings and the `PendingAuditEntry` helper | Implemented |
+| `NexoraDbContext`, Repository, Unit of Work and transaction coordination | Design specified |
+| Persistence runtime, migrations, runtime authentication, business endpoints and automated test cases | Not implemented |
 
-- The Nexora .NET 10 solution.
-- Seven source project files, including the shared `Nexora.Models` scaffold.
-- Five test project files.
-- The ASP.NET Core API host.
-- OpenAPI and Swagger UI configuration.
-- The default weather-forecast example.
-- Identity entities, lookup and role seed definitions, tracking properties and EF Core mappings in `Nexora.Models`.
-- The root README and MIT licence.
-
-The [database guide](../database/README.md) records the configured Identity, organisation, menu, subscription, payment, QR, idempotency and auditing models. The [auditing model](../database/auditing.md) records an event and its outcome, with an optional location row. Actor and target snapshots survive business record deletion. `Nexora.Data` contains the in-memory `PendingAuditEntry` helper for a future audit write path.
-
-The shared DbContext, migrations, audit capture and persistence, runtime authentication and authorisation, business services, endpoints and automated business tests remain pending.
-
-The architectural diagrams describe the intended design. Implementation details and verification results will be updated as development progresses.
+The [database guide](../database/README.md) records the configured schema. The [auditing guide](../database/auditing.md) describes event outcomes, optional locations and durable actor and target snapshots.

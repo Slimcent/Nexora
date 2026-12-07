@@ -17,7 +17,7 @@ Business IDs and their foreign keys use `varchar(36)`. Type IDs use `bigint`.
 
 ## Business rules
 
-All foreign keys restrict deletion. Disabling a code retains its quota allocation; deleting it releases quota once. Creation and quota reservation, and deletion and quota release, require atomic operations. The redirect path must record scans only for eligible dynamic codes.
+All foreign keys restrict deletion. Disabling a code retains its quota allocation. Deleting a code releases its allocation once. Creation and quota reservation, and deletion and quota release, require atomic operations. Redirect resolution records scans only for eligible dynamic codes.
 
 The usage mapping configures tracking directly. It does not configure the shared UTC read conversion.
 
@@ -83,3 +83,13 @@ sequenceDiagram
         QR-->>Client: Reject request
     end
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| QR generation, transactional quota operations and redirects | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).

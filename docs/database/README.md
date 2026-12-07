@@ -1,14 +1,8 @@
 # Database documentation
 
-## Architecture and status
+## Overview
 
-Nexora is designed around one SQL Server database for its modular monolith. Entity types, keys, relationships and SQL Server facets are defined by the classes and Fluent API mappings under `Nexora.Models`. `Nexora.Data` will host the shared EF Core DbContext.
-
-| Stage | Repository status |
-| --- | --- |
-| Entity mappings | 37 tables are configured, including the built-in Identity login and provider token types. |
-| Generated migrations | The checkout contains no shared DbContext or generated migrations. |
-| Deployed tables | Deployment and database contents have not been verified. This guide describes the configured schema. |
+Nexora’s persistence architecture uses a single SQL Server database. `Nexora.Models` defines entities and Fluent API mappings. `Nexora.Data` owns the persistence boundary and the design for the shared `NexoraDbContext`.
 
 Column types use SQL Server mappings. Required or nullable status follows Fluent API and nullable reference type declarations. Tables and diagrams identify configured keys. EF Core can add supporting foreign-key indexes by convention.
 
@@ -25,7 +19,7 @@ Column types use SQL Server mappings. Required or nullable status follows Fluent
 | [Auditing](auditing.md) | 3 | Audit events, outcomes and locations |
 | [Idempotency](idempotency.md) | 1 | Tenant-scoped request reservations and completion records |
 
-Shared lookup tables are documented with their owning domain. Each domain guide contains an ER diagram and two planned workflow diagrams.
+Shared lookup tables are documented with their owning domain. Each domain guide contains a schema diagram, a flowchart and a sequence diagram.
 
 ## Shared tracking properties
 
@@ -35,4 +29,12 @@ Shared lookup tables are documented with their owning domain. Each domain guide 
 | `CreatedBy`, `UpdatedBy` | `varchar(36)` | Nullable actor identifiers with no foreign keys. |
 | `CreatedAt`, `UpdatedAt` | `datetime2` | Required. Initialised to UTC in C#. The shared Fluent API helper restores UTC kind on read. `MenuClaims` and `OrganisationQrUsages` configure the columns directly and omit that conversion. |
 
-Automatic tracking on updates is pending. Other timestamp columns follow their individual mappings.
+Other timestamp columns follow their individual mappings.
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and mappings | Implemented. The repository configures 37 tables, including Identity login and provider token types. |
+| `NexoraDbContext`, automatic tracking updates and generated migrations | Not implemented |
+| Deployed tables | Unverified. The guides describe the configured schema. |

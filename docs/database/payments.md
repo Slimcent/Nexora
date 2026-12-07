@@ -17,7 +17,7 @@ Business IDs and their foreign keys use `varchar(36)`. Status IDs use `bigint`.
 
 ## Business rules
 
-All foreign keys restrict deletion. A subscription can have multiple invoices, and an invoice must exist before its first payment attempt. An invoice can have multiple attempts. The future payment operation must validate invoice and payment currency and amounts, and coordinate invoice status with successful attempts.
+All foreign keys restrict deletion. A subscription can have multiple invoices. Each payment attempt references an existing invoice, and an invoice can have multiple attempts. Payment processing validates invoice and attempt amounts and currency, and reconciles invoice status against successful attempts.
 
 ## Entity relationship diagram
 
@@ -78,3 +78,13 @@ sequenceDiagram
     Provider-->>Billing: Return outcome and reference
     Billing->>DB: Record outcome and reconcile invoice
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| Payment execution, provider integration and reconciliation | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).
