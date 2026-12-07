@@ -12,7 +12,7 @@ The Shared module records tenant- and user-scoped request keys, request fingerpr
 
 ## Business rules
 
-Each user and organisation can have many records. Future processing must claim the unique key before running the operation, reject reuse with a different request hash, and commit the operation and completion record together. Replay and expiry cleanup remain service responsibilities.
+Each user and organisation can have many records. Request processing reserves the unique key before executing the operation, rejects reuse with a different request hash and commits the operation and completion record together. The service owns result replay and expiry cleanup.
 
 ## Entity relationship diagram
 
@@ -35,7 +35,7 @@ erDiagram
 
 ## Flowchart
 
-Planned workflow for handling duplicate requests.
+Duplicate request handling.
 
 ```mermaid
 flowchart TD
@@ -49,7 +49,7 @@ flowchart TD
 
 ## Sequence diagram
 
-Planned interaction for handling duplicate requests.
+Duplicate request handling.
 
 ```mermaid
 sequenceDiagram
@@ -67,3 +67,13 @@ sequenceDiagram
         Service-->>Client: Reject key reuse
     end
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| Reservation, replay and expiry cleanup services | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).

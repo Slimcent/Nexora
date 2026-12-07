@@ -1,14 +1,12 @@
 # 001 — QRManager Domain Design
 
-**Status:** Design documented; implementation pending.
+## Overview
 
-## Summary
-
-Defined the initial QRManager domain for static and dynamic QR codes, website management, public redirects and quota enforcement.
+The QRManager domain defines static and dynamic QR codes, website management, public redirects and quota enforcement.
 
 ## Scope
 
-The design covers:
+The design covers the following areas.
 
 - Organisation-owned QR records.
 - Static and dynamic QR code types.
@@ -33,6 +31,10 @@ The design includes unique public identifiers, non-negative usage counts, atomic
 
 ## Implementation Status
 
-The module projects exist. QR entities, generation services, persistence, redirect endpoints and automated business tests remain to be implemented.
+**Implemented** — QR entities and Fluent API mappings.
 
-See [Architecture](../architecture.md) and [Decisions](../decisions.md).
+**Design specified** — generation, redirects, scan reporting and atomic quota updates.
+
+**Not implemented** — persistence runtime, redirect endpoints and automated business tests.
+
+[QRManager architecture](../architecture.md) · [QRManager decisions](../decisions.md)

@@ -13,9 +13,9 @@ Menus stores platform and organisation navigation trees and the permissions that
 
 ## Business rules
 
-A root has no parent. Each parent can contain multiple children. Role type distinguishes platform from organisation navigation, including menus without permission links. Future writes must ensure that parent and child scopes match, menu claims reference permissions in the same scope, and the hierarchy has no indirect cycles.
+A root has no parent. Each parent can contain multiple children. Role type distinguishes platform from organisation navigation, including menus without permission links. Menu writes validate parent and child scope, permission scope and indirect cycles.
 
-Future menu queries will use active menus and links and the user's effective permissions for the relevant platform or tenant context. Endpoints require their own authorisation checks.
+Menu queries evaluate active menus and links against effective permissions in the selected platform or tenant context. Endpoints require their own authorisation checks.
 
 The `MenuClaim` mapping configures tracking directly. It does not configure the shared UTC read conversion.
 
@@ -75,3 +75,13 @@ sequenceDiagram
     DB-->>Menu: Menu tree data
     Menu-->>Client: Return permitted navigation
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| Scoped menu retrieval and hierarchy validation | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).

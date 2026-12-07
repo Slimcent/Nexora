@@ -1,14 +1,12 @@
 # 001 — Project Foundation
 
-**Status:** Project structure created.
+## Overview
 
-## Summary
-
-Established the initial Nexora solution using .NET 10 and a modular monolith architecture.
+The initial Nexora solution establishes a .NET 10 modular monolith.
 
 The solution contains separate SubscriptionManagement and QRManager modules, shared API and data projects, and module-specific test projects.
 
-## Solution Structure
+## Initial Solution Structure
 
 | Area | Projects |
 | --- | --- |
@@ -23,22 +21,22 @@ The initial solution contained eight source projects and five test projects. The
 
 `Nexora.Api` contains the initial ASP.NET Core application configuration, OpenAPI support and Swagger UI configuration.
 
-The default weather-forecast example is still present.
+The API exposes the scaffold endpoint `GET /weatherforecast`.
 
 ## Architecture
 
 The solution separates business modules while retaining shared application hosting and persistence infrastructure.
 
-The target architecture uses SQL Server, Entity Framework Core, application services, repositories and Unit of Work.
+The target architecture uses SQL Server, Entity Framework Core, application services, Repository and Unit of Work.
 
 ## Verification
 
 The project and solution files were confirmed in the repository.
 
-No build or automated test execution results have been recorded for this milestone.
+The milestone has no recorded build or automated test results.
 
-## Remaining Work
+## Implementation Status
 
-The [Identity foundation](../../subscriptionManagement/development/002-identity-foundation.md) adds Identity entities and their Fluent API mappings. Runtime Identity registration, the shared DbContext, business endpoints and automated tests remain under development.
+The [Identity foundation](../../subscriptionManagement/development/002-identity-foundation.md) adds Identity entities and their Fluent API mappings. Runtime Identity registration, `NexoraDbContext`, business endpoints and automated tests are not implemented.
 
 See [System Architecture](../architecture.md) and [Architectural Decisions](../decisions.md).

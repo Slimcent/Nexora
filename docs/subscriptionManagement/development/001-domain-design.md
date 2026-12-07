@@ -1,14 +1,12 @@
 # 001 — SubscriptionManagement Domain Design
 
-**Status:** Design documented; implementation pending.
+## Overview
 
-## Summary
-
-Defined the initial domain structure for organisation management, memberships, authorisation, subscription plans and entitlements.
+The SubscriptionManagement domain defines organisations, memberships, authorisation, plans and entitlements.
 
 ## Scope
 
-The design covers:
+The design covers the following areas.
 
 - Organisation-based tenancy.
 - User memberships and organisation ownership.
@@ -32,6 +30,10 @@ The design includes membership uniqueness, organisation ownership, current subsc
 
 ## Implementation Status
 
-The module projects exist. Domain entities, application services, database mappings and automated business tests remain to be implemented.
+**Implemented** — Identity, organisation, membership, permission, plan and subscription entities and mappings.
 
-See [Architecture](../architecture.md) and [Decisions](../decisions.md).
+**Design specified** — tenant authorisation, lifecycle operations and entitlement evaluation.
+
+**Not implemented** — application services, persistence runtime and automated business tests.
+
+[SubscriptionManagement architecture](../architecture.md) · [SubscriptionManagement decisions](../decisions.md)

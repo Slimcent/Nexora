@@ -19,7 +19,7 @@ Business IDs and their foreign keys use `varchar(36)`. Status IDs use `bigint`.
 
 ## Business rules
 
-All foreign keys restrict deletion. Entitlements define plan capabilities independently of authorisation claims. Lifecycle operations must validate allowed transitions, write their history and coordinate changes to the current subscription with quota reservation.
+All foreign keys restrict deletion. Entitlements define plan capabilities independently of authorisation claims. Lifecycle operations validate transitions, record their history and coordinate changes to the current subscription with quota reservation.
 
 ## Entity relationship diagram
 
@@ -101,3 +101,13 @@ sequenceDiagram
         Service-->>Admin: Reject transition
     end
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| Subscription transitions and entitlement evaluation | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).

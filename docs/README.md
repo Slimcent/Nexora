@@ -1,6 +1,6 @@
 # Nexora Documentation
 
-Technical documentation for Nexora, covering system architecture, module design, architectural decisions and development records.
+Nexora’s technical documentation covers system architecture, module behaviour, persistence mappings and architectural decisions.
 
 ## System Architecture
 
@@ -22,7 +22,7 @@ Technical documentation for Nexora, covering system architecture, module design,
 
 ## Database
 
-The [database documentation](database/README.md) records entity mappings, constraints and the scope of future schema work.
+The [database documentation](database/README.md) records configured tables, constraints and migration status.
 
 ## QRManager
 
@@ -40,4 +40,4 @@ Decision documents record architectural choices and their rationale.
 
 Development records capture milestones, implementation details and verification results.
 
-The documentation includes planned architecture that has not yet been implemented.
+Architecture and database guides distinguish implemented components from specified designs in their implementation status sections.

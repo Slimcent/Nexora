@@ -17,9 +17,9 @@ SubscriptionManagement models tenants, membership roles and direct grants. All f
 
 A user can belong to several tenants. The filtered index permits inactive history and limits each user to one active membership per tenant. A direct grant is bound to the tenant and user through that specific membership. The composite key stores one row per membership and permission, supporting deactivation and reactivation.
 
-Organisation roles carry permissions through `ApplicationRoleClaim`. The future handler must resolve the active membership for the requested tenant, validate role and permission scopes, and combine active role claims with active direct grants for that membership. Platform claims use the separate Identity assignment path.
+Organisation roles carry permissions through `ApplicationRoleClaim`. The authorisation design resolves the active membership for the requested tenant, validates role and permission scopes, and combines active role claims with active direct grants. Platform claims use the separate Identity assignment path.
 
-Foreign keys ensure referenced rows exist. Future write operations must reject platform roles and platform permissions on memberships. Changes affecting an active tenant's final active owner must run in a transaction that protects the invariant under concurrent updates.
+Foreign keys ensure referenced rows exist. Membership writes reject platform roles and platform permissions. Transactions protect the final active owner invariant under concurrent membership changes.
 
 ## Entity relationship diagram
 
@@ -93,3 +93,13 @@ sequenceDiagram
         Service-->>Admin: Reject grant
     end
 ```
+
+## Implementation status
+
+| Component | Status |
+| --- | --- |
+| Entity definitions and Fluent API mappings | Implemented |
+| Execution flow | Design specified |
+| Membership writes and tenant authorisation | Not implemented |
+
+Schema deployment status is recorded in the [database index](README.md#implementation-status).
