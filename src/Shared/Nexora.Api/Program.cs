@@ -1,3 +1,6 @@
+using Nexora.Api.Extensions;
+using Nexora.Data.DependencyInjection;
+using Nexora.Models.Middlewares;
 
 namespace Nexora.Api
 {
@@ -5,17 +8,25 @@ namespace Nexora.Api
     {
         public static void Main(string[] args)
         {
-            var builder = WebApplication.CreateBuilder(args);
+            WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+            builder.ConfigureLogging();
 
             // Add services to the container.
-            builder.Services.AddAuthorization();
+            builder.Services.AddNexoraApi();
+            builder.Services.AddNexoraData();
 
-            // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-            builder.Services.AddOpenApi();
+            WebApplication app = builder.Build();
+            ConfigurePipeline(app);
+            app.Run();
+        }
 
-            var app = builder.Build();
+        internal static void ConfigurePipeline(WebApplication app)
+        {
+            app.UseMiddleware<CorrelationIdMiddleware>();
+            app.UseMiddleware<SecurityHeadersMiddleware>();
+            app.UseExceptionHandler();
+            app.UseStatusCodePages();
 
-            // Configure the HTTP request pipeline.
             if (app.Environment.IsDevelopment())
             {
                 app.MapOpenApi();
@@ -30,14 +41,14 @@ namespace Nexora.Api
 
             app.UseAuthorization();
 
-            var summaries = new[]
+            string[] summaries =
             {
                 "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
             };
 
             app.MapGet("/weatherforecast", (HttpContext httpContext) =>
             {
-                var forecast = Enumerable.Range(1, 5).Select(index =>
+                WeatherForecast[] forecast = Enumerable.Range(1, 5).Select(index =>
                     new WeatherForecast
                     {
                         Date = DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
@@ -49,7 +60,6 @@ namespace Nexora.Api
             })
             .WithName("GetWeatherForecast");
 
-            app.Run();
         }
     }
 }

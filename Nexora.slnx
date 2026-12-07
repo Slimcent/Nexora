@@ -23,9 +23,18 @@
   <Folder Name="/docs/shared/">
     <File Path="docs/shared/architecture.md" />
     <File Path="docs/shared/decisions.md" />
+    <File Path="docs/shared/logging.md" />
+    <File Path="docs/shared/middleware.md" />
   </Folder>
   <Folder Name="/docs/shared/development/">
     <File Path="docs/shared/development/001-project-foundation.md" />
+  </Folder>
+  <Folder Name="/docs/shared/data/">
+    <File Path="docs/shared/data/README.md" />
+    <File Path="docs/shared/data/pagination.md" />
+    <File Path="docs/shared/data/repository.md" />
+    <File Path="docs/shared/data/transactions.md" />
+    <File Path="docs/shared/data/unit-of-work.md" />
   </Folder>
   <Folder Name="/docs/subscriptionManagement/">
     <File Path="docs/subscriptionManagement/architecture.md" />
