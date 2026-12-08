@@ -1,0 +1,6 @@
+root = true
+
+[*.cs]
+# End handwritten source files immediately after the final character.
+insert_final_newline = false
+trim_trailing_whitespace = true
