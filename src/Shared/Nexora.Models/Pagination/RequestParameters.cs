@@ -1,21 +1,22 @@
+using Nexora.Models.Constants;
+
 namespace Nexora.Models.Pagination;
 
 public abstract class RequestParameters
 {
-    private const int MaxPageSize = 100;
-    private int _pageNumber = 1;
-    private int _pageSize = 10;
+    private int _pageNumber = AppConstants.Pagination.FirstPage;
+    private int _pageSize = AppConstants.Pagination.DefaultPageSize;
 
     public int PageNumber
     {
         get => _pageNumber;
-        set => _pageNumber = Math.Max(1, value);
+        set => _pageNumber = Math.Max(AppConstants.Pagination.FirstPage, value);
     }
 
     public int PageSize
     {
         get => _pageSize;
-        set => _pageSize = Math.Clamp(value, 1, MaxPageSize);
+        set => _pageSize = Math.Clamp(value, AppConstants.Pagination.MinPageSize, AppConstants.Pagination.MaxPageSize);
     }
 
     public string? OrderBy { get; set; }

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Nexora.Models.Constants;
 using Nexora.Models.Configurations.Identity;
 using Nexora.Models.Entities.Payments;
 
@@ -15,10 +16,9 @@ public class InvoiceStatusConfiguration : IEntityTypeConfiguration<InvoiceStatus
         builder.Property(entry => entry.Name).HasMaxLength(50).IsUnicode().IsRequired();
         builder.HasIndex(entry => entry.Name).IsUnique();
 
-        builder.HasData(
-            new InvoiceStatus { Id = 1, Name = "Open", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new InvoiceStatus { Id = 2, Name = "Paid", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new InvoiceStatus { Id = 3, Name = "Void", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch });
+        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(entry => entry.IsSystemDefined).HasDefaultValue(false).IsConcurrencyToken();
+        builder.HasIndex(entry => entry.Code).IsUnique();
 
         TrackerProperties.Configure(builder);
     }

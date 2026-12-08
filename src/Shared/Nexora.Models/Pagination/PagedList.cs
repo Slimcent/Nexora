@@ -1,3 +1,5 @@
+using Nexora.Models.Constants;
+
 namespace Nexora.Models.Pagination;
 
 public class PagedList<T> : List<T>
@@ -5,8 +7,8 @@ public class PagedList<T> : List<T>
     public PagedList(List<T> items, long count, int pageNumber, int pageSize) : base(items)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, AppConstants.Pagination.FirstPage);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, AppConstants.Pagination.MinPageSize);
 
         MetaData = new MetaData
         {
@@ -45,9 +47,9 @@ public class PagedList<T> : List<T>
 
     public static int GetOffset(int pageNumber, int pageSize)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        long offset = ((long)pageNumber - 1) * pageSize;
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, AppConstants.Pagination.FirstPage);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, AppConstants.Pagination.MinPageSize);
+        long offset = ((long)pageNumber - AppConstants.Pagination.FirstPage) * pageSize;
         ArgumentOutOfRangeException.ThrowIfGreaterThan(offset, int.MaxValue, nameof(pageNumber));
         return (int)offset;
     }

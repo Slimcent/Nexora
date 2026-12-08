@@ -1,3 +1,5 @@
+using Nexora.Models.Constants;
+
 namespace Nexora.Models.Pagination;
 
 public class MetaData
@@ -7,6 +9,6 @@ public class MetaData
     public int PageSize { get; set; }
     public long TotalCount { get; set; }
 
-    public bool HasPrevious => CurrentPage > 1;
+    public bool HasPrevious => CurrentPage > AppConstants.Pagination.FirstPage;
     public bool HasNext => CurrentPage < TotalPages;
 }

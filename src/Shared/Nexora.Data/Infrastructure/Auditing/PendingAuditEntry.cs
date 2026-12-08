@@ -3,13 +3,13 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Nexora.Data.Infrastructure.Auditing;
 
-public class PendingAuditEntry
+public sealed class PendingAuditEntry
 {
-    public EntityEntry Entry { get; set; } = null!;
-    public EntityState State { get; set; }
-    public string EntityType { get; set; } = string.Empty;
+    public required EntityEntry Entry { get; init; }
+    public EntityState State { get; init; }
+    public required string EntityType { get; init; }
     public string? EntityId { get; set; }
 
-    public Dictionary<string, object?> OldValues { get; set; } = new();
-    public Dictionary<string, object?> NewValues { get; set; } = new();
+    public Dictionary<string, object?> OldValues { get; } = new();
+    public Dictionary<string, object?> NewValues { get; } = new();
 }

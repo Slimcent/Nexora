@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Nexora.Models.Constants;
 
 namespace Nexora.Models.Extensions;
 
@@ -9,7 +10,8 @@ public static class ClaimsPrincipalExtensions
             .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
 
     public static string? GetUserId(this ClaimsPrincipal user) =>
-        user.GetClaimValues("Id").FirstOrDefault() ?? user.GetClaimValues(ClaimTypes.NameIdentifier).FirstOrDefault();
+        user.GetClaimValues(AppConstants.Identity.LegacyUserIdClaim).FirstOrDefault()
+            ?? user.GetClaimValues(ClaimTypes.NameIdentifier).FirstOrDefault();
 
     public static IEnumerable<string> GetRoles(this ClaimsPrincipal user) =>
         DistinctValues(AuthenticatedIdentities(user).SelectMany(identity => identity.FindAll(identity.RoleClaimType)));
