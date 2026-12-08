@@ -1,3 +1,4 @@
+using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -57,6 +58,6 @@ public static class ResultActionResultExtensions
             problem = factory.CreateProblemDetails(context, statusCode, detail: result.Error);
         }
 
-        return new JsonResult(problem) { StatusCode = statusCode, ContentType = "application/problem+json" };
+        return new JsonResult(problem) { StatusCode = statusCode, ContentType = MediaTypeNames.Application.ProblemJson };
     }
 }

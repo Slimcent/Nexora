@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
+using Nexora.Data.Infrastructure.Auditing;
 using Nexora.Data.Infrastructure.Tracking;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Entities.Auditing;
@@ -17,14 +20,17 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
 {
     private readonly ICurrentUser? _currentUser;
     private readonly TimeProvider _timeProvider;
+    private readonly AuditSaveCoordinator _auditSaves;
 
-    public NexoraDbContext(DbContextOptions<NexoraDbContext> options, ICurrentUser? currentUser = null, TimeProvider? timeProvider = null) : base(options)
+    public NexoraDbContext(DbContextOptions<NexoraDbContext> options, ICurrentUser? currentUser = null, TimeProvider? timeProvider = null, IAuditMetadataProvider? auditMetadataProvider = null, ILogger<NexoraDbContext>? logger = null) : base(options)
     {
         _currentUser = currentUser;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _auditSaves = new AuditSaveCoordinator(this, options, auditMetadataProvider ?? new AuditMetadataProvider(null, currentUser), logger);
     }
 
     public DbSet<UserType> UserTypes => Set<UserType>();
+    public DbSet<Gender> Genders => Set<Gender>();
     public DbSet<RoleType> RoleTypes => Set<RoleType>();
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<Staff> Staff => Set<Staff>();
@@ -58,6 +64,7 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<AuditOutcome> AuditOutcomes => Set<AuditOutcome>();
     public DbSet<AuditLocation> AuditLocations => Set<AuditLocation>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+    public DbSet<SeedHistory> SeedHistory => Set<SeedHistory>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -67,16 +74,34 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        TrackerHelper.Apply(ChangeTracker, _currentUser, _timeProvider.GetUtcNow().UtcDateTime);
-
-        return base.SaveChanges(acceptAllChangesOnSuccess);
+        LookupProtectionHelper.Validate(ChangeTracker);
+        return _auditSaves.SaveChanges(acceptAllChangesOnSuccess, ApplyTracking());
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        TrackerHelper.Apply(ChangeTracker, _currentUser, _timeProvider.GetUtcNow().UtcDateTime);
+        await LookupProtectionHelper.ValidateAsync(ChangeTracker, cancellationToken);
+        return await _auditSaves.SaveChangesAsync(acceptAllChangesOnSuccess, ApplyTracking(), cancellationToken);
+    }
 
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    internal void EnsureTransactionCanCommit(IDbContextTransaction transaction) =>
+        _auditSaves.EnsureTransactionCanCommit(transaction);
+
+    internal void InvalidateAuditOriginalValues() => _auditSaves.InvalidateOriginalValues();
+
+    internal int SaveWithoutAudit(bool acceptAllChangesOnSuccess) => base.SaveChanges(acceptAllChangesOnSuccess);
+
+    internal Task<int> SaveWithoutAuditAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken) =>
+        base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+    private DateTime ApplyTracking()
+    {
+        _auditSaves.EnsureActiveTransactionIsUsable();
+
+        DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+        TrackerHelper.Apply(ChangeTracker, _currentUser, utcNow);
+
+        return utcNow;
     }
 }

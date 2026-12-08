@@ -1,11 +1,12 @@
 using System.Diagnostics;
+using System.Net.Mime;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Nexora.Models.Middlewares;
+using Nexora.Models.Configurations;
 
 namespace Nexora.Models.Exceptions;
 
@@ -45,13 +46,13 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         if (status == StatusCodes.Status500InternalServerError)
         {
             _logger.LogError("Unhandled exception {ExceptionType}. Trace ID {TraceId}. Correlation ID {CorrelationId}.",
-                exception.GetType().FullName, GetTraceId(context), context.Items[CorrelationIdMiddleware.ItemName]);
+                exception.GetType().FullName, GetTraceId(context), context.Items[RequestContextKeys.CorrelationId]);
         }
 
         ProblemDetailsFactory factory = context.RequestServices.GetRequiredService<ProblemDetailsFactory>();
         ProblemDetails problem = factory.CreateProblemDetails(context, status, detail: detail);
         context.Response.StatusCode = status;
-        await context.Response.WriteAsJsonAsync(problem, options: null, contentType: "application/problem+json",
+        await context.Response.WriteAsJsonAsync(problem, options: null, contentType: MediaTypeNames.Application.ProblemJson,
             cancellationToken: cancellationToken);
         return true;
     }
@@ -63,7 +64,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         problem.Instance ??= httpContext.Request.Path.Value;
         problem.Detail ??= problem.Title;
         problem.Extensions["traceId"] = GetTraceId(httpContext);
-        if (httpContext.Items[CorrelationIdMiddleware.ItemName] is string correlationId)
+        if (httpContext.Items[RequestContextKeys.CorrelationId] is string correlationId)
         {
             problem.Extensions["correlationId"] = correlationId;
         }
