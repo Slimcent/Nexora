@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Nexora.Api.Extensions;
+using Nexora.Caching.Interfaces;
 using Nexora.Data.Context;
 using Nexora.Data.DependencyInjection;
 using Nexora.Data.Interfaces;
@@ -31,6 +32,7 @@ public class ServiceFactoryTests
         ServiceDescriptor registration = Assert.Single(services, descriptor => descriptor.ServiceType == typeof(IServiceFactory));
         Assert.Equal(ServiceLifetime.Scoped, registration.Lifetime);
         Assert.Equal(typeof(ServiceFactory), registration.ImplementationType);
+        Assert.Equal(ServiceLifetime.Scoped, Assert.Single(services, descriptor => descriptor.ServiceType == typeof(IRoleClaimService)).Lifetime);
 
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope first = provider.CreateScope();
@@ -40,6 +42,11 @@ public class ServiceFactoryTests
         IServiceFactory otherFactory = second.ServiceProvider.GetRequiredService<IServiceFactory>();
         Assert.Same(factory, first.ServiceProvider.GetRequiredService<IServiceFactory>());
         Assert.NotSame(factory, otherFactory);
+        Assert.Same(first.ServiceProvider.GetRequiredService<IRoleClaimService>(), factory.GetService<IRoleClaimService>());
+        Assert.NotSame(factory.GetService<IRoleClaimService>(), otherFactory.GetService<IRoleClaimService>());
+        Assert.Equal(ServiceLifetime.Singleton, Assert.Single(services, descriptor => descriptor.ServiceType == typeof(ICacheService)).Lifetime);
+        Assert.Same(provider.GetRequiredService<ICacheService>(), factory.GetService<ICacheService>());
+        Assert.Same(factory.GetService<ICacheService>(), otherFactory.GetService<ICacheService>());
         Assert.Same(first.ServiceProvider, factory.GetService<IServiceProvider>());
         Assert.Same(first.ServiceProvider.GetRequiredService<NexoraDbContext>(), factory.GetService<NexoraDbContext>());
         Assert.Same(factory.GetService<NexoraDbContext>(), factory.GetService<NexoraDbContext>());
