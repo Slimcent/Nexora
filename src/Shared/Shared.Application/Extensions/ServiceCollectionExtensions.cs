@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Nexora.Models.Interfaces;
+using Shared.Application.Interfaces;
 using Shared.Application.Services;
 
 namespace Shared.Application.Extensions;
@@ -10,6 +11,8 @@ public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddSharedServices(this IServiceCollection services, IConfiguration configuration)
     {
+        services.AddScoped<IServiceFactory, ServiceFactory>();
+
         IConfigurationSection settings = configuration.GetSection("IpGeolocation");
         string? endpoint = settings["Endpoint"];
         if (string.IsNullOrWhiteSpace(endpoint))
