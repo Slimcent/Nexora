@@ -88,6 +88,11 @@ public sealed class UnitOfWork : IUnitOfWork
         _repositories.Clear();
         IDbContextTransaction? transaction = _transaction;
         _transaction = null;
+        if (transaction is not null)
+        {
+            _context.InvalidateAuditOriginalValues();
+        }
+
         return transaction;
     }
 
@@ -99,15 +104,23 @@ public sealed class UnitOfWork : IUnitOfWork
         {
             if (commit)
             {
+                _context.EnsureTransactionCanCommit(transaction);
+                if (!ReferenceEquals(transaction, _context.Database.CurrentTransaction))
+                {
+                    throw new InvalidOperationException("The owned transaction is no longer active on the context.");
+                }
+
                 await transaction.CommitAsync(cancellationToken);
             }
             else
             {
                 await transaction.RollbackAsync(cancellationToken);
+                _context.InvalidateAuditOriginalValues();
             }
         }
         catch (Exception completionError)
         {
+            _context.InvalidateAuditOriginalValues();
             try
             {
                 await transaction.DisposeAsync();

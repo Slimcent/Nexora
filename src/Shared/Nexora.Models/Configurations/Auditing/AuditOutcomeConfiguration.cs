@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Nexora.Models.Configurations.Identity;
+using Nexora.Models.Constants;
 using Nexora.Models.Entities.Auditing;
 
 namespace Nexora.Models.Configurations.Auditing;
@@ -16,9 +18,10 @@ public class AuditOutcomeConfiguration : IEntityTypeConfiguration<AuditOutcome>
 
         builder.HasIndex(outcome => outcome.Name).IsUnique();
 
-        builder.HasData(
-            new AuditOutcome { Id = 1, Name = "Success", Description = "The operation completed successfully." },
-            new AuditOutcome { Id = 2, Name = "Failed", Description = "The operation failed." },
-            new AuditOutcome { Id = 3, Name = "Denied", Description = "The operation was rejected or not permitted." });
+        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(entry => entry.IsSystemDefined).HasDefaultValue(false).IsConcurrencyToken();
+        builder.HasIndex(entry => entry.Code).IsUnique();
+
+        TrackerProperties.Configure(builder);
     }
 }
