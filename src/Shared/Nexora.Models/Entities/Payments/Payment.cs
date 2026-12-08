@@ -2,7 +2,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Payments;
 
-public class Payment : ITracker
+public class Payment : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string InvoiceId { get; set; } = string.Empty;

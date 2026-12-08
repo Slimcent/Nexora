@@ -3,7 +3,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Menus;
 
-public class Menu : ITracker
+public class Menu : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public long RoleTypeId { get; set; }

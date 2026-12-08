@@ -3,7 +3,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Payments;
 
-public class Invoice : ITracker
+public class Invoice : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string SubscriptionId { get; set; } = string.Empty;

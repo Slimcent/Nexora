@@ -3,10 +3,12 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Identity;
 
-public class ApplicationRole : IdentityRole<string>, ITracker
+public class ApplicationRole : IdentityRole<string>, ITracker, IAuditable, ISystemLookup
 {
     public override string Id { get; set; } = Guid.NewGuid().ToString();
     public long RoleTypeId { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public bool IsSystemDefined { get; set; }
     public string Description { get; set; } = string.Empty;
     public bool Active { get; set; } = true;
     public string? CreatedBy { get; set; }

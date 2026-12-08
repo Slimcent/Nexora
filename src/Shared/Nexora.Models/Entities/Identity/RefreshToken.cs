@@ -1,6 +1,8 @@
+using Nexora.Models.Interfaces;
+
 namespace Nexora.Models.Entities.Identity;
 
-public class RefreshToken
+public class RefreshToken : IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string UserId { get; set; } = string.Empty;

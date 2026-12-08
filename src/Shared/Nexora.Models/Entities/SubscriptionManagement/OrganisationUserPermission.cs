@@ -2,7 +2,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.SubscriptionManagement;
 
-public class OrganisationUserPermission : ITracker
+public class OrganisationUserPermission : ITracker, IAuditable
 {
     public string OrganisationMembershipId { get; set; } = string.Empty;
     public string PermissionId { get; set; } = string.Empty;
