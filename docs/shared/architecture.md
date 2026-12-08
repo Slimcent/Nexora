@@ -76,7 +76,9 @@ Nexora/
 │       ├── Nexora.Api/
 │       ├── Nexora.Data/
 │       ├── Nexora.Models/
-│       └── Shared.Application/
+│       ├── Shared.Application/
+│       └── Infrastructure/
+│           └── Nexora.Caching/
 │
 ├── tests/
 │   ├── SubscriptionManagement/
@@ -86,6 +88,9 @@ Nexora/
 │   ├── QRManager/
 │   │   ├── QRManager.UnitTests/
 │   │   └── QRManager.IntegrationTests/
+│   │
+│   ├── Caching/
+│   │   └── Nexora.Caching.UnitTests/
 │   │
 │   └── Shared/
 │       └── Nexora.IntegrationTests/
@@ -130,7 +135,9 @@ Nexora/
 └── README.md
 ```
 
-The repository contains eight source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+The repository contains nine source projects and six test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+
+Shared infrastructure projects are organised under `src/Shared/Infrastructure/`. The background processing design reserves `src/Shared/Infrastructure/Nexora.BackgroundServices/` for a separate project. Its implementation status is **Not implemented**.
 
 ### Solution Organisation
 
@@ -156,10 +163,13 @@ flowchart TB
     SH --> DATA["Nexora.Data"]
     SH --> MODELS["Nexora.Models"]
     SH --> SHAREDAPP["Shared.Application"]
+    SH --> INFRA["Infrastructure"]
+    INFRA --> CACHE["Nexora.Caching"]
 
     TEST --> ST["SubscriptionManagement Tests"]
     TEST --> QT["QRManager Tests"]
     TEST --> IT["Nexora Integration Tests"]
+    TEST --> CT["Nexora.Caching.UnitTests"]
 
     DOC --> SD["SubscriptionManagement Documentation"]
     DOC --> QD["QRManager Documentation"]
@@ -180,7 +190,8 @@ flowchart TB
 | `Nexora.Api` | HTTP endpoints, middleware, authentication configuration and dependency injection |
 | `Nexora.Data` | `NexoraDbContext`, Repository, Unit of Work, transactions and migrations |
 | `Nexora.Models` | Domain entities, EF Core Fluent API configurations and shared model interfaces |
-| `Shared.Application` | Reusable application services across modules, including IP geolocation |
+| `Shared.Application` | Reusable application services across modules, including IP geolocation and role and claim management |
+| `Nexora.Caching` | HybridCache registration, optional Redis and a generic cache contract |
 
 ### 4.2 Test Projects
 
@@ -227,7 +238,9 @@ flowchart TB
     API --> QA
     API --> DATA
     API --> SHAREDAPP
+    API --> CACHE["Nexora.Caching"]
     SHAREDAPP --> MODELS
+    SHAREDAPP --> DATA
 
     SA --> SI
     SA --> MODELS
@@ -243,7 +256,7 @@ flowchart TB
     DATA --> MODELS
 ```
 
-`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services from `Shared.Application`. Shared services depend on contracts and DTOs in `Nexora.Models`. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`.
+`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services and `AddApplicationCaching` to register the [cache infrastructure](caching.md). Shared services use DTOs in `Nexora.Models`. `RoleClaimService` uses the scoped `IServiceFactory` to resolve the Identity managers, repository access through Unit of Work, and the shared context from the same API scope. Other services continue to use their existing dependencies. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`. [Identity role and claim management](../database/identity.md#role-and-claim-management)
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 

@@ -9,6 +9,7 @@ Nexora’s technical documentation covers system architecture, module behaviour,
 | [Architecture](shared/architecture.md) | System structure, dependencies, persistence, security, testing and deployment |
 | [Decisions](shared/decisions.md) | Shared architectural decisions and their rationale |
 | [Persistence foundation](shared/data/README.md) | Identity-backed context, SQL Server registration and entity tracking |
+| [Application caching](shared/caching.md) | HybridCache, optional Redis, expiration and invalidation |
 | [Logging](shared/logging.md) | Provider integration, structured events and file retention |
 | [HTTP middleware](shared/middleware.md) | Request correlation, response security headers and pipeline order |
 | [Application responses](shared/application-responses.md) | Result conversion, problem documents and exception handling |
