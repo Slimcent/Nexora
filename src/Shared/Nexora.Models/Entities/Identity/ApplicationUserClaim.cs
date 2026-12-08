@@ -3,7 +3,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Identity;
 
-public class ApplicationUserClaim : IdentityUserClaim<string>, ITracker
+public class ApplicationUserClaim : IdentityUserClaim<string>, ITracker, IAuditable
 {
     public bool Active { get; set; } = true;
     public string? CreatedBy { get; set; }

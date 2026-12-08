@@ -2,7 +2,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.SubscriptionManagement;
 
-public class Feature : ITracker
+public class Feature : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Code { get; set; } = string.Empty;

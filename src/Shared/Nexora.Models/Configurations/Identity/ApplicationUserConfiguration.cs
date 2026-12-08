@@ -34,6 +34,11 @@ public class ApplicationUserConfiguration : IEntityTypeConfiguration<Application
             .IsRequired()
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne(user => user.Gender)
+            .WithMany()
+            .HasForeignKey(user => user.GenderId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder.HasMany(user => user.Tokens)
             .WithOne()
             .HasForeignKey(token => token.UserId)

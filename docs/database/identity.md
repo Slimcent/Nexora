@@ -8,13 +8,14 @@ SubscriptionManagement owns accounts, role assignments, claims, profiles, addres
 
 | Entity and configured table | Purpose and important columns | Keys, indexes and constraints |
 | --- | --- | --- |
-| `ApplicationUser`, `AspNetUsers` | Account with required `FirstName` and `LastName` (`nvarchar(100)`), username, email and their normalised forms (`nvarchar(256)`), and inherited credential and lockout fields. | PK `Id` (`varchar(36)`, generated in C#). Required FK `UserTypeId` (`bigint`), restrict delete. Unique `UserNameIndex` on normalised username, nonunique `EmailIndex` on normalised email. Concurrency stamp is a concurrency token. |
-| `ApplicationRole`, `AspNetRoles` | Reusable role with `Name` and `NormalizedName` (`nvarchar(256)`) and required `Description` (`nvarchar(500)`). | PK `Id` (`varchar(36)`, generated in C#). Required FK `RoleTypeId` (`bigint`), restrict delete. Unique `RoleNameIndex` on normalised name. Concurrency stamp is a concurrency token. |
+| `ApplicationUser`, `AspNetUsers` | Account with required `FirstName` and `LastName` (`nvarchar(100)`), username, email and their normalised forms (`nvarchar(256)`), and inherited credential and lockout fields. | PK `Id` (`varchar(36)`, generated in C#). Required `UserTypeId` and optional `GenderId` FKs (`bigint`), restrict delete. Unique `UserNameIndex` on normalised username, nonunique `EmailIndex` on normalised email. Concurrency stamp is a concurrency token. |
+| `ApplicationRole`, `AspNetRoles` | Role with required stable `Code` (`varchar(64)`), Identity `Name` and `NormalizedName` (`nvarchar(256)`), and required `Description` (`nvarchar(500)`). | PK `Id` (`varchar(36)`, generated in C#). Required `RoleTypeId` FK (`bigint`), restrict delete. Code is globally unique and case-insensitive. Identity retains `RoleNameIndex` and the concurrency token. |
 | `ApplicationUserRole`, `AspNetUserRoles` | Global platform role assignment. | Composite PK `(UserId, RoleId)` (`varchar(36)` each). Both columns are required FKs to the user and role respectively, with cascading deletes. |
 | `ApplicationUserClaim`, `AspNetUserClaims` | Direct platform claim. Required `ClaimType` (`nvarchar(256)`) and `ClaimValue` (`nvarchar(2048)`). | PK `Id` (`int`). Required FK `UserId` (`varchar(36)`), cascade delete. |
 | `ApplicationRoleClaim`, `AspNetRoleClaims` | Claim attached to a platform or organisation role. Required `ClaimType` (`nvarchar(256)`) and `ClaimValue` (`nvarchar(2048)`). | PK `Id` (`int`). Required FK `RoleId` (`varchar(36)`), cascade delete. |
-| `UserType`, `UserTypes` | Account classification. Required `Name` (`nvarchar(50)`), seeded as Staff (1) and Customer (2). | PK `Id` (`bigint`). Unique index on `Name`. |
-| `RoleType`, `RoleTypes` | Role and permission scope. Required `Name` (`nvarchar(50)`), seeded as Platform (1) and Organisation (2). | PK `Id` (`bigint`). Unique index on `Name`. |
+| `UserType`, `UserTypes` | Account classification. Required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`). | PK `Id` (`bigint`). Separate unique indexes on `Code` and `Name`. |
+| `RoleType`, `RoleTypes` | Role and permission scope. Required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`). | PK `Id` (`bigint`). Separate unique indexes on `Code` and `Name`. |
+| `Gender`, `Genders` | Optional account classification with required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`), optional `Description` (`nvarchar(500)`) and shared tracking columns. | Database-generated PK `Id` (`bigint`). Code is unique and case-insensitive. |
 | `IdentityUserLogin<string>`, `AspNetUserLogins` | External login with `LoginProvider` and `ProviderKey` (`nvarchar(128)` each) and optional provider display name. | Composite PK `(LoginProvider, ProviderKey)`. Required FK `UserId` (`varchar(36)`), cascade delete. |
 | `IdentityUserToken<string>`, `AspNetUserTokens` | Identity-managed provider token. `LoginProvider` and `Name` are `nvarchar(128)`, with optional `Value`. | Composite PK `(UserId, LoginProvider, Name)`. `UserId` (`varchar(36)`) is a required FK, cascade delete. |
 | `Customer`, `Customers` | Customer profile with optional `DisplayName` (`nvarchar(120)`). | PK `Id` (`varchar(36)`). Required, unique FK `UserId` (`varchar(36)`), cascade delete. |
@@ -26,9 +27,9 @@ EF Core conventions can add supporting indexes for foreign keys. Users, roles, r
 
 ## Business rules
 
-Seed definitions classify SuperAdmin and Support as platform roles and Owner, Admin and Member as organisation roles. Platform role assignments go through `ApplicationUserRole`. Organisation assignments go through memberships. The assignment design validates role scope. Permission claims store permission codes in `ClaimValue` without a foreign key to the permission catalogue. Permission evaluation checks activity, scope and catalogue membership.
+Seed definitions classify `SUPER_ADMIN`, `SUPPORT` and `CUSTOMER` as platform roles and `OWNER`, `ADMIN` and `MEMBER` as organisation roles. Codes are global because a single role catalogue serves both scopes. Platform role assignments go through `ApplicationUserRole`. Organisation assignments go through memberships. The assignment design validates role scope. Permission claims store permission codes in `ClaimValue` without a foreign key to the permission catalogue. Permission evaluation checks activity, scope and catalogue membership.
 
-User type describes the account category independently of role assignments. The profile foreign keys allow one of each profile per user. Profile creation validates the user type and maintains mutually exclusive profile categories.
+User type describes the account category independently of role assignments. The profile foreign keys allow one of each profile per user. Profile creation validates the user type and maintains mutually exclusive profile categories. The account owns the optional gender reference for either profile type. The foundation seeder supplies `MALE` and `FEMALE`; accounts can omit the reference.
 
 Refresh tokens store only digests. Token rotation consumes an eligible token and links its replacement atomically. A reused rotated token can identify the family to revoke through `TokenFamilyId`. Family revocation and cleanup are service responsibilities.
 
@@ -39,10 +40,18 @@ erDiagram
     AspNetUsers {
         varchar(36) Id PK
         bigint UserTypeId FK
+        bigint GenderId FK
     }
     AspNetRoles {
         varchar(36) Id PK
         bigint RoleTypeId FK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
     AspNetUserRoles {
         varchar(36) UserId PK, FK
@@ -66,9 +75,33 @@ erDiagram
     }
     UserTypes {
         bigint Id PK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
     RoleTypes {
         bigint Id PK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
+    }
+    Genders {
+        bigint Id PK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
     AspNetUserClaims {
         int Id PK
@@ -91,6 +124,7 @@ erDiagram
         varchar(36) UserId FK, UK
     }
     UserTypes ||..o{ AspNetUsers : classifies
+    Genders o|..o{ AspNetUsers : classifies
     RoleTypes ||..o{ AspNetRoles : classifies
     AspNetUsers ||--o{ AspNetUserRoles : has
     AspNetRoles ||--o{ AspNetUserRoles : assigned

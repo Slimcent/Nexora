@@ -2,7 +2,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.SubscriptionManagement;
 
-public class PlanEntitlement : ITracker
+public class PlanEntitlement : ITracker, IAuditable
 {
     public string PlanId { get; set; } = string.Empty;
     public string FeatureId { get; set; } = string.Empty;

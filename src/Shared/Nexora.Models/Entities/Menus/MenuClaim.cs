@@ -4,7 +4,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Menus;
 
-public class MenuClaim : ITracker
+public class MenuClaim : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string MenuId { get; set; } = string.Empty;

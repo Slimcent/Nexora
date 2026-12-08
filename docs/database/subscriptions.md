@@ -42,6 +42,13 @@ erDiagram
     }
     SubscriptionStatuses {
         bigint Id PK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
     Subscriptions {
         varchar(36) Id PK

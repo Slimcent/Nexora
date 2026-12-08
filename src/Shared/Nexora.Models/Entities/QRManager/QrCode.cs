@@ -3,13 +3,14 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.QRManager;
 
-public class QrCode : ITracker
+public class QrCode : ITracker, IAuditable
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string OrganisationId { get; set; } = string.Empty;
+    public long QrCodeTypeId { get; set; }
+    public string QrCodeTypeCode { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string WebsiteUrl { get; set; } = string.Empty;
-    public long QrCodeTypeId { get; set; }
     public string? PublicCode { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public bool Active { get; set; } = true;

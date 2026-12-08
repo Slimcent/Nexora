@@ -2,9 +2,11 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Identity;
 
-public class RoleType : ITracker
+public class RoleType : ITracker, ISystemLookup
 {
     public long Id { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public bool IsSystemDefined { get; set; }
     public string Name { get; set; } = string.Empty;
     public bool Active { get; set; } = true;
     public string? CreatedBy { get; set; }

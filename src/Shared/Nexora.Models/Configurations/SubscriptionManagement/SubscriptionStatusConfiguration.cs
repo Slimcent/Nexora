@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Nexora.Models.Constants;
 using Nexora.Models.Configurations.Identity;
 using Nexora.Models.Entities.SubscriptionManagement;
 
@@ -15,12 +16,9 @@ public class SubscriptionStatusConfiguration : IEntityTypeConfiguration<Subscrip
         builder.Property(entry => entry.Name).HasMaxLength(50).IsUnicode().IsRequired();
         builder.HasIndex(entry => entry.Name).IsUnique();
 
-        builder.HasData(
-            new SubscriptionStatus { Id = 1, Name = "Trial", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new SubscriptionStatus { Id = 2, Name = "Active", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new SubscriptionStatus { Id = 3, Name = "PastDue", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new SubscriptionStatus { Id = 4, Name = "Cancelled", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch },
-            new SubscriptionStatus { Id = 5, Name = "Expired", CreatedAt = DateTime.UnixEpoch, UpdatedAt = DateTime.UnixEpoch });
+        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(entry => entry.IsSystemDefined).HasDefaultValue(false).IsConcurrencyToken();
+        builder.HasIndex(entry => entry.Code).IsUnique();
 
         TrackerProperties.Configure(builder);
     }

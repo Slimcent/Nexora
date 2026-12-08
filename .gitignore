@@ -91,6 +91,11 @@ StyleCopReport.xml
 *.tmp_proj
 *_wpftmp.csproj
 *.log
+
+# Nexora.Api local logs and settings
+/src/Shared/Nexora.Api/logs/
+/src/Shared/Nexora.Api/.env
+
 *.vspscc
 *.vssscc
 .builds

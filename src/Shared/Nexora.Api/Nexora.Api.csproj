@@ -8,12 +8,22 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.12" PrivateAssets="all" />
+    <PackageReference Include="NLog.Web.AspNetCore" Version="6.3.0" />
     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" Version="10.3.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="Logging/nlog.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Remove=".env" />
+    <None Update=".env" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+    <InternalsVisibleTo Include="Nexora.IntegrationTests" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\SubscriptionManagement\SubscriptionManagement.Application\SubscriptionManagement.Application.csproj" />
     <ProjectReference Include="..\..\QRManager\QRManager.Application\QRManager.Application.csproj" />
     <ProjectReference Include="..\Nexora.Data\Nexora.Data.csproj" />
+    <ProjectReference Include="..\Shared.Application\Shared.Application.csproj" />
   </ItemGroup>
 </Project>

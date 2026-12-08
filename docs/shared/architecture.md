@@ -24,6 +24,7 @@ flowchart TB
 
     subgraph Nexora["Nexora Application"]
         API["Nexora.Api"]
+        SHAREDAPP["Shared.Application"]
 
         subgraph Modules["Business Modules"]
             SM["SubscriptionManagement"]
@@ -40,6 +41,7 @@ flowchart TB
 
     API --> SM
     API --> QR
+    API --> SHAREDAPP
 
     QR -->|"Permissions and Entitlements"| SM
 
@@ -73,7 +75,8 @@ Nexora/
 │   └── Shared/
 │       ├── Nexora.Api/
 │       ├── Nexora.Data/
-│       └── Nexora.Models/
+│       ├── Nexora.Models/
+│       └── Shared.Application/
 │
 ├── tests/
 │   ├── SubscriptionManagement/
@@ -86,6 +89,15 @@ Nexora/
 │   │
 │   └── Shared/
 │       └── Nexora.IntegrationTests/
+│           ├── Data/
+│           │   ├── Context/
+│           │   ├── Extensions/
+│           │   ├── Infrastructure/Tracking/
+│           │   ├── Repository/
+│           │   └── UnitOfWork/
+│           └── Unit/Models/
+│               ├── Extensions/
+│               └── Pagination/
 │
 ├── docs/
 │   ├── subscriptionManagement/
@@ -118,7 +130,7 @@ Nexora/
 └── README.md
 ```
 
-The repository contains seven source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+The repository contains eight source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
 
 ### Solution Organisation
 
@@ -143,6 +155,7 @@ flowchart TB
     SH --> API["Nexora.Api"]
     SH --> DATA["Nexora.Data"]
     SH --> MODELS["Nexora.Models"]
+    SH --> SHAREDAPP["Shared.Application"]
 
     TEST --> ST["SubscriptionManagement Tests"]
     TEST --> QT["QRManager Tests"]
@@ -167,6 +180,7 @@ flowchart TB
 | `Nexora.Api` | HTTP endpoints, middleware, authentication configuration and dependency injection |
 | `Nexora.Data` | `NexoraDbContext`, Repository, Unit of Work, transactions and migrations |
 | `Nexora.Models` | Domain entities, EF Core Fluent API configurations and shared model interfaces |
+| `Shared.Application` | Reusable application services across modules, including IP geolocation |
 
 ### 4.2 Test Projects
 
@@ -176,9 +190,9 @@ flowchart TB
 | `SubscriptionManagement.IntegrationTests` | Subscription persistence, constraints and database behaviour |
 | `QRManager.UnitTests` | QR generation, website validation, regeneration and quota rules |
 | `QRManager.IntegrationTests` | QR persistence, redirects, transactions and concurrency |
-| `Nexora.IntegrationTests` | Shared API behaviour and cross-module integration |
+| `Nexora.IntegrationTests` | Shared data integration under `Data/` and isolated model extension tests under `Unit/` |
 
-The five test projects are scaffolds.
+The shared project covers context configuration, tracking, Repository and Unit of Work. The four module test projects remain scaffolds.
 
 ### 4.3 Documentation
 
@@ -198,6 +212,7 @@ The project dependency structure separates HTTP handling, application services, 
 ```mermaid
 flowchart TB
     API["Nexora.Api"]
+    SHAREDAPP["Shared.Application"]
 
     SA["SubscriptionManagement.Application"]
     SI["SubscriptionManagement.Interface"]
@@ -211,6 +226,8 @@ flowchart TB
     API --> SA
     API --> QA
     API --> DATA
+    API --> SHAREDAPP
+    SHAREDAPP --> MODELS
 
     SA --> SI
     SA --> MODELS
@@ -226,7 +243,7 @@ flowchart TB
     DATA --> MODELS
 ```
 
-`Nexora.Api` is the composition root for application services and persistence registrations.
+`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services from `Shared.Application`. Shared services depend on contracts and DTOs in `Nexora.Models`. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`.
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 
@@ -257,9 +274,11 @@ Protected organisation resources are accessed within the authenticated user's au
 
 ## 7. Data Architecture
 
-`NexoraDbContext` is the shared EF Core context in the persistence design, backed by one SQL Server database.
+`NexoraDbContext` is the shared Identity-backed EF Core context. `Nexora.Data` registers it with the SQL Server provider, resolves the current user through `ICurrentUser` and applies tracking metadata during saves. [Persistence foundation](data/README.md)
 
 Modules own their domain rules. `Nexora.Models` groups entities and Fluent API configurations by domain, with shared model interfaces under `Interfaces`. `Nexora.Data` provides the shared context and persistence implementations.
+
+`Nexora.Models.Constants.AppConstants` defines compile-time contracts for audit events and outcome names, custom HTTP metadata, the legacy Identity claim, location constraints and pagination limits. Standard HTTP and claims values use framework constants, and `RequestContextKeys` defines request-scoped item keys. Provider endpoints, credentials, timeouts, connection strings and logging settings come from application configuration.
 
 ### Domain Ownership
 
@@ -362,36 +381,28 @@ Platform and organisation menus share the permission catalogue. Menu queries res
 
 ## 10. Testing Architecture
 
-Testing follows the same business boundaries as the source projects.
+Shared integration tests mirror the components in `Nexora.Data`. Claims-extension and pagination unit tests are grouped separately under `Unit/Models` in the shared project. QRManager and SubscriptionManagement retain their respective unit and integration test projects.
 
 ```mermaid
 flowchart TB
-    subgraph Unit["Unit Tests"]
-        SU["SubscriptionManagement.UnitTests"]
-        QU["QRManager.UnitTests"]
+    subgraph Shared["Nexora.IntegrationTests"]
+        UNIT["Unit/Models"]
+        DATA["Data"]
+        DATA --> CTX["Context"]
+        DATA --> EXT["Extensions"]
+        DATA --> TRK["Infrastructure/Tracking"]
+        DATA --> REPO["Repository"]
+        DATA --> UOW["UnitOfWork"]
     end
 
-    subgraph Integration["Integration Tests"]
-        SI["SubscriptionManagement.IntegrationTests"]
-        QI["QRManager.IntegrationTests"]
-        NI["Nexora.IntegrationTests"]
-    end
-
-    SU --> SB["Subscription Business Rules"]
-    QU --> QB["QR Business Rules"]
-
-    SI --> DB[("SQL Server Testcontainers")]
-    QI --> DB
-
-    NI --> API["Nexora.Api"]
-    API --> DB
+    CTX --> MODEL["SQL Server model and DDL"]
+    EXT --> SQLITE
+    TRK --> SQLITE[("SQLite database per test")]
+    REPO --> SQLITE
+    UOW --> SQLITE
 ```
 
-The unit test design covers business decisions and isolated application behaviour.
-
-Integration testing covers persistence, API responses, database constraints, tenant isolation, transaction rollback and concurrency.
-
-The integration test design uses xUnit with SQL Server Testcontainers.
+Each relational test owns an in-memory SQLite connection and arranges its own records. Context tests validate the SQL Server model and generated DDL without opening a server connection. SQL Server Testcontainers and executable module-specific tests remain design items. [Shared data test responsibilities](data/README.md#tests)
 
 ## 11. Deployment Architecture
 
@@ -442,9 +453,10 @@ The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNet
 
 | Component | Status |
 | --- | --- |
-| .NET 10 solution, project references, API host, development OpenAPI and Swagger UI, and `GET /weatherforecast` | Implemented |
-| Entity models, Fluent API mappings and the `PendingAuditEntry` helper | Implemented |
-| `NexoraDbContext`, Repository, Unit of Work and transaction coordination | Design specified |
-| Persistence runtime, migrations, runtime authentication, business endpoints and automated test cases | Not implemented |
+| .NET 10 solution, project references, API host, development OpenAPI and Swagger UI | Implemented |
+| Entity models, Fluent API mappings and transactional automatic auditing | Implemented |
+| `NexoraDbContext`, SQL Server registration, entity tracking and shared persistence tests | Implemented |
+| Repository, Unit of Work and explicit transaction coordination | Implemented |
+| Migrations, runtime authentication, business endpoints and module business test cases | Not implemented |
 
 The [database guide](../database/README.md) records the configured schema. The [auditing guide](../database/auditing.md) describes event outcomes, optional locations and durable actor and target snapshots.

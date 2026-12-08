@@ -2,9 +2,11 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Payments;
 
-public class InvoiceStatus : ITracker
+public class InvoiceStatus : ITracker, ISystemLookup
 {
     public long Id { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public bool IsSystemDefined { get; set; }
     public string Name { get; set; } = string.Empty;
     public bool Active { get; set; } = true;
     public string? CreatedBy { get; set; }
