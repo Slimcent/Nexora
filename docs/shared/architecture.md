@@ -24,6 +24,7 @@ flowchart TB
 
     subgraph Nexora["Nexora Application"]
         API["Nexora.Api"]
+        SHAREDAPP["Shared.Application"]
 
         subgraph Modules["Business Modules"]
             SM["SubscriptionManagement"]
@@ -40,6 +41,7 @@ flowchart TB
 
     API --> SM
     API --> QR
+    API --> SHAREDAPP
 
     QR -->|"Permissions and Entitlements"| SM
 
@@ -73,7 +75,8 @@ Nexora/
 │   └── Shared/
 │       ├── Nexora.Api/
 │       ├── Nexora.Data/
-│       └── Nexora.Models/
+│       ├── Nexora.Models/
+│       └── Shared.Application/
 │
 ├── tests/
 │   ├── SubscriptionManagement/
@@ -127,7 +130,7 @@ Nexora/
 └── README.md
 ```
 
-The repository contains seven source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+The repository contains eight source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
 
 ### Solution Organisation
 
@@ -152,6 +155,7 @@ flowchart TB
     SH --> API["Nexora.Api"]
     SH --> DATA["Nexora.Data"]
     SH --> MODELS["Nexora.Models"]
+    SH --> SHAREDAPP["Shared.Application"]
 
     TEST --> ST["SubscriptionManagement Tests"]
     TEST --> QT["QRManager Tests"]
@@ -176,6 +180,7 @@ flowchart TB
 | `Nexora.Api` | HTTP endpoints, middleware, authentication configuration and dependency injection |
 | `Nexora.Data` | `NexoraDbContext`, Repository, Unit of Work, transactions and migrations |
 | `Nexora.Models` | Domain entities, EF Core Fluent API configurations and shared model interfaces |
+| `Shared.Application` | Reusable application services across modules, including IP geolocation |
 
 ### 4.2 Test Projects
 
@@ -207,6 +212,7 @@ The project dependency structure separates HTTP handling, application services, 
 ```mermaid
 flowchart TB
     API["Nexora.Api"]
+    SHAREDAPP["Shared.Application"]
 
     SA["SubscriptionManagement.Application"]
     SI["SubscriptionManagement.Interface"]
@@ -220,6 +226,8 @@ flowchart TB
     API --> SA
     API --> QA
     API --> DATA
+    API --> SHAREDAPP
+    SHAREDAPP --> MODELS
 
     SA --> SI
     SA --> MODELS
@@ -235,7 +243,7 @@ flowchart TB
     DATA --> MODELS
 ```
 
-`Nexora.Api` is the composition root for application services and persistence registrations.
+`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services from `Shared.Application`. Shared services depend on contracts and DTOs in `Nexora.Models`. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`.
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 
@@ -269,6 +277,8 @@ Protected organisation resources are accessed within the authenticated user's au
 `NexoraDbContext` is the shared Identity-backed EF Core context. `Nexora.Data` registers it with the SQL Server provider, resolves the current user through `ICurrentUser` and applies tracking metadata during saves. [Persistence foundation](data/README.md)
 
 Modules own their domain rules. `Nexora.Models` groups entities and Fluent API configurations by domain, with shared model interfaces under `Interfaces`. `Nexora.Data` provides the shared context and persistence implementations.
+
+`Nexora.Models.Constants.AppConstants` defines compile-time contracts for audit events and outcome names, custom HTTP metadata, the legacy Identity claim, location constraints and pagination limits. Standard HTTP and claims values use framework constants, and `RequestContextKeys` defines request-scoped item keys. Provider endpoints, credentials, timeouts, connection strings and logging settings come from application configuration.
 
 ### Domain Ownership
 
@@ -443,8 +453,8 @@ The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNet
 
 | Component | Status |
 | --- | --- |
-| .NET 10 solution, project references, API host, development OpenAPI and Swagger UI, and `GET /weatherforecast` | Implemented |
-| Entity models, Fluent API mappings and the `PendingAuditEntry` helper | Implemented |
+| .NET 10 solution, project references, API host, development OpenAPI and Swagger UI | Implemented |
+| Entity models, Fluent API mappings and transactional automatic auditing | Implemented |
 | `NexoraDbContext`, SQL Server registration, entity tracking and shared persistence tests | Implemented |
 | Repository, Unit of Work and explicit transaction coordination | Implemented |
 | Migrations, runtime authentication, business endpoints and module business test cases | Not implemented |

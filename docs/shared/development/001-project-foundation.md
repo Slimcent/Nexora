@@ -21,7 +21,7 @@ The initial solution contained eight source projects and five test projects. The
 
 `Nexora.Api` contains the initial ASP.NET Core application configuration, OpenAPI support and Swagger UI configuration.
 
-The API exposes the scaffold endpoint `GET /weatherforecast`.
+The initial API scaffold included a weather forecast example, which has since been removed.
 
 ## Architecture
 

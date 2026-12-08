@@ -122,7 +122,7 @@ flowchart TD
 
 Permission checks and subscription entitlements are separate application concerns.
 
-`ApplicationUserRole` is reserved for platform roles (SuperAdmin and Support), and `ApplicationUserClaim` represents direct platform claims. `OrganisationMembership` models assignments of Owner, Admin and Member within a tenant. `ApplicationRoleClaim` carries role permissions, and `OrganisationUserPermission` adds a direct grant through one membership. Assignment operations validate scope. Organisation authorisation resolves the active membership for the requested tenant and evaluates active roles, claims and grants.
+`ApplicationUserRole` is reserved for platform roles (SuperAdmin, Support and Customer), and `ApplicationUserClaim` represents direct platform claims. `OrganisationMembership` models assignments of Owner, Admin and Member within a tenant. `ApplicationRoleClaim` carries role permissions, and `OrganisationUserPermission` adds a direct grant through one membership. Assignment operations validate scope. Organisation authorisation resolves the active membership for the requested tenant and evaluates active roles, claims and grants.
 
 ## Menus
 

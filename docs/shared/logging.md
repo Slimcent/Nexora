@@ -20,7 +20,7 @@ The host loads `Logging/nlog.config` from the application output directory and a
 | Target | Behaviour |
 | --- | --- |
 | Console | Writes one structured JSON record per event. |
-| File | Writes newline-delimited JSON to `application.log` in the directory configured by `Logging:File:Directory`. The default `logs` directory is relative to the application binaries. Environment configuration can override the directory using `Logging__File__Directory`. |
+| File | Writes newline-delimited JSON to `application.log` in the directory configured by `Logging:File:Directory`. The default `logs` directory is relative to the ASP.NET Core content root. In local development the file is `src/Shared/Nexora.Api/logs/application.log`. Environment configuration can override the directory using `Logging__File__Directory`. |
 | File archive | Rolls daily or when the file reaches 10 MiB. Retention is limited to 14 days and 20 archives. |
 | File queue | Buffers up to 5,000 events. The producer waits when the queue is full. |
 

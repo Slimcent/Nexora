@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Nexora.IntegrationTests" />
     <ProjectReference Include="..\Nexora.Models\Nexora.Models.csproj" />
     <ProjectReference Include="..\..\SubscriptionManagement\SubscriptionManagement.Interface\SubscriptionManagement.Interface.csproj" />
     <ProjectReference Include="..\..\QRManager\QRManager.Interface\QRManager.Interface.csproj" />

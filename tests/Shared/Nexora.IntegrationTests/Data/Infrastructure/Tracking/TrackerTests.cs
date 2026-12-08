@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Nexora.Data.Context;
 using Nexora.Data.Interfaces;
+using Nexora.Models.Entities.Auditing;
 using Nexora.Models.Entities.SubscriptionManagement;
+using Nexora.Models.Exceptions;
 using Nexora.IntegrationTests.Data.Context;
 using Xunit;
 
@@ -12,6 +14,38 @@ public class TrackerTests
 {
     private static readonly DateTimeOffset Created = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Updated = Created.AddMinutes(1);
+
+    [Fact]
+    public async Task AuditOutcomeTracksChangesWithoutAuditingAndRemainsProtectedWhenInactive()
+    {
+        using SqliteTestDatabase database = new();
+        TestClock clock = new() { UtcNow = Created };
+        TestCurrentUser currentUser = new() { UserId = "creator" };
+        await using NexoraDbContext context = database.CreateContext(currentUser, clock);
+        AuditOutcome outcome = new() { Code = "TEST_OUTCOME", Name = "Test outcome", IsSystemDefined = true };
+        context.AuditOutcomes.Add(outcome);
+        context.SaveChanges();
+
+        clock.UtcNow = Updated;
+        currentUser.UserId = "editor";
+        outcome.Active = false;
+        await context.SaveChangesAsync();
+
+        context.ChangeTracker.Clear();
+        AuditOutcome stored = await context.AuditOutcomes.SingleAsync(entry => entry.Id == outcome.Id);
+        Assert.Equal(Created.UtcDateTime, stored.CreatedAt);
+        Assert.Equal("creator", stored.CreatedBy);
+        Assert.Equal(Updated.UtcDateTime, stored.UpdatedAt);
+        Assert.Equal(DateTimeKind.Utc, stored.UpdatedAt.Kind);
+        Assert.Equal("editor", stored.UpdatedBy);
+        Assert.False(stored.Active);
+        Assert.True(stored.IsSystemDefined);
+        Assert.Empty(await context.AuditTrails.ToListAsync());
+
+        stored.Code = "RENAMED";
+        await Assert.ThrowsAsync<ConflictException>(() => context.SaveChangesAsync());
+    }
+
 
     [Fact]
     public void SynchronousInsertionUsesOneUtcInstantAndPreservesActive()

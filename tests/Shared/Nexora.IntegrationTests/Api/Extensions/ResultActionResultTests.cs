@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Nexora.Api;
 using Nexora.Api.Extensions;
 using Nexora.Models.Enums;
 using Nexora.Models.Exceptions;
@@ -218,7 +217,7 @@ public class ResultActionResultTests
             using Activity activity = new Activity("Response verification").SetIdFormat(ActivityIdFormat.W3C).Start();
             await next(context);
         });
-        Program.ConfigurePipeline(app);
+        app.ConfigurePipeline();
 
         app.MapGet("/result/success", (HttpContext context) => ExecuteAsync(context, Result<string>.Success("value")));
         app.MapGet("/result/created", (HttpContext context) => ExecuteAsync(context, Result<string>.Created("value"), "/resource/1"));

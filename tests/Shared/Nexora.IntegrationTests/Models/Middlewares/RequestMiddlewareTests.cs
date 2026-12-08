@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Nexora.Api;
 using Nexora.Api.Extensions;
 using Nexora.Models.Middlewares;
 using Xunit;
@@ -30,18 +29,19 @@ public class RequestMiddlewareTests
     public async Task CorrelationIsValidatedAndReturnedOnApiResponses(string? supplied, bool accepted)
     {
         await using WebApplication app = CreateApp(Environments.Production);
-        Program.ConfigurePipeline(app);
+        app.ConfigurePipeline();
+        app.MapGet("/probe", () => Results.Ok());
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
-        using HttpRequestMessage request = new(HttpMethod.Get, "https://localhost/weatherforecast");
+        using HttpRequestMessage request = new(HttpMethod.Get, "https://localhost/probe");
         if (supplied is not null)
         {
-            request.Headers.TryAddWithoutValidation(CorrelationIdMiddleware.HeaderName, supplied.Split(','));
+            request.Headers.TryAddWithoutValidation("X-Correlation-ID", supplied.Split(','));
         }
 
         using HttpResponseMessage response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        string resolved = Assert.Single(response.Headers.GetValues(CorrelationIdMiddleware.HeaderName));
+        string resolved = Assert.Single(response.Headers.GetValues("X-Correlation-ID"));
         if (accepted)
         {
             Assert.Equal(supplied, resolved);
@@ -60,7 +60,7 @@ public class RequestMiddlewareTests
     public async Task ErrorResponsesReceiveDefaultsAndPreserveExplicitHeaders(string path, HttpStatusCode status, string referrerPolicy)
     {
         await using WebApplication app = CreateApp(Environments.Production);
-        Program.ConfigurePipeline(app);
+        app.ConfigurePipeline();
         app.MapGet("/test-error", (HttpContext context) =>
         {
             context.Response.Headers["Referrer-Policy"] = "same-origin";
@@ -80,11 +80,11 @@ public class RequestMiddlewareTests
     public async Task HeadersApplyBeforeHttpsRedirectionAndDevelopmentDocumentation()
     {
         await using WebApplication app = CreateApp(Environments.Development);
-        Program.ConfigurePipeline(app);
+        app.ConfigurePipeline();
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
 
-        using HttpResponseMessage redirect = await client.GetAsync("http://localhost/weatherforecast");
+        using HttpResponseMessage redirect = await client.GetAsync("http://localhost/probe");
         Assert.Equal(HttpStatusCode.TemporaryRedirect, redirect.StatusCode);
         Assert.Equal("https", redirect.Headers.Location?.Scheme);
         Assert.True(redirect.Headers.Contains(CorrelationIdMiddleware.HeaderName));
@@ -100,6 +100,21 @@ public class RequestMiddlewareTests
         Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
         Assert.True(openApi.Headers.Contains(CorrelationIdMiddleware.HeaderName));
         AssertSecurityHeaders(openApi);
+    }
+
+    [Fact]
+    public async Task ProductionDoesNotExposeDevelopmentDocumentationOrTheTemplateEndpoint()
+    {
+        await using WebApplication app = CreateApp(Environments.Production);
+        app.ConfigurePipeline();
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+
+        foreach (string route in new[] { "swagger/index.html", "openapi/v1.json", "weatherforecast" })
+        {
+            using HttpResponseMessage response = await client.GetAsync($"https://localhost/{route}");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
     }
 
     [Fact]
@@ -120,7 +135,7 @@ public class RequestMiddlewareTests
                     context.TraceIdentifier = requestId;
                     await next(context);
                 });
-                Program.ConfigurePipeline(app);
+                app.ConfigurePipeline();
                 app.MapGet("/correlation-probe", (HttpContext context, ILogger<RequestMiddlewareTests> logger) =>
                 {
                     logger.LogInformation("Correlation scope probe");

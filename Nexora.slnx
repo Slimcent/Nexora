@@ -13,6 +13,9 @@
     <File Path="docs/database/qr-manager.md" />
     <File Path="docs/database/subscriptions.md" />
   </Folder>
+  <Folder Name="/docs/database/seeding/">
+    <File Path="docs/database/seeding/seed-history.md" />
+  </Folder>
   <Folder Name="/docs/qrManager/">
     <File Path="docs/qrManager/architecture.md" />
     <File Path="docs/qrManager/decisions.md" />
@@ -31,8 +34,14 @@
   </Folder>
   <Folder Name="/docs/shared/data/">
     <File Path="docs/shared/data/README.md" />
+    <File Path="docs/shared/data/auditing.md" />
+    <File Path="docs/shared/data/dbcontext.md" />
+    <File Path="docs/shared/data/interceptors.md" />
+    <File Path="docs/shared/data/migrations.md" />
     <File Path="docs/shared/data/pagination.md" />
     <File Path="docs/shared/data/repository.md" />
+    <File Path="docs/shared/data/seeding.md" />
+    <File Path="docs/shared/data/tracking.md" />
     <File Path="docs/shared/data/transactions.md" />
     <File Path="docs/shared/data/unit-of-work.md" />
   </Folder>
@@ -54,6 +63,7 @@
     <Project Path="src/Shared/Nexora.Api/Nexora.Api.csproj" />
     <Project Path="src/Shared/Nexora.Data/Nexora.Data.csproj" />
     <Project Path="src/Shared/Nexora.Models/Nexora.Models.csproj" />
+    <Project Path="src/Shared/Shared.Application/Shared.Application.csproj" />
   </Folder>
   <Folder Name="/src/SubscriptionManagement/">
     <Project Path="src/SubscriptionManagement/SubscriptionManagement.Application/SubscriptionManagement.Application.csproj" />

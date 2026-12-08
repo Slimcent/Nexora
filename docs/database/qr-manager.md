@@ -10,7 +10,7 @@ Business IDs and their foreign keys use `varchar(36)`. Type IDs use `bigint`.
 
 | Entity and table | Purpose and columns | Keys, indexes and constraints |
 | --- | --- | --- |
-| `QrCode`, `QrCodes` | Organisation-owned QR resource with `Name` (`nvarchar(200)`), `WebsiteUrl` (`nvarchar(2048)`), optional `PublicCode` (`varchar(64)`, binary collation), and optional `DeletedAt` (`datetimeoffset`). | PK `Id`. Required `OrganisationId` (`varchar(36)`) and `QrCodeTypeId` (`bigint`) FKs. Unique filtered index on non-null public codes. `CK_QrCodes_PublicCode` requires a null public code for static codes and a non-empty public code for dynamic codes. `CK_QrCodes_Deleted` requires deleted codes to be inactive. |
+| `QrCode`, `QrCodes` | Organisation-owned QR resource with `Name` (`nvarchar(200)`), `WebsiteUrl` (`nvarchar(2048)`), optional `PublicCode` (`varchar(64)`, binary collation), and optional `DeletedAt` (`datetimeoffset`). | PK `Id`. Required `OrganisationId` FK. Required composite FK `(QrCodeTypeId, QrCodeTypeCode)` references the lookup's `(Id, Code)` alternate key. Unique filtered index on non-null public codes. `CK_QrCodes_PublicCode` requires a null public code for `STATIC` and a non-empty public code for `DYNAMIC`. `CK_QrCodes_Deleted` requires deleted codes to be inactive. |
 | `QrCodeType`, `QrCodeTypes` | Type lookup with `Name` (`nvarchar(50)`). Seeds Static (1) and Dynamic (2). | PK `Id` (`bigint`), unique `Name`. The public-code check uses these type IDs. |
 | `OrganisationQrUsage`, `OrganisationQrUsages` | Optional counter row. Required `StaticCount` and `DynamicCount` (`bigint`) each default to zero in SQL. | PK `Id` (`varchar(36)`, initialised in C#). Required, unique `OrganisationId` FK (`varchar(36)`), permitting at most one row per tenant. `CK_OrganisationQrUsages_StaticCount` and `CK_OrganisationQrUsages_DynamicCount` require nonnegative counts. `Active` has a SQL default of true. |
 | `QrScanRecord`, `QrScanRecords` | Individual scan with `ScannedAt` (`datetimeoffset`). | PK `Id`, required FK `QrCodeId`. Index on `(QrCodeId, ScannedAt)`. |
@@ -32,9 +32,17 @@ erDiagram
         varchar(36) Id PK
         varchar(36) OrganisationId FK
         bigint QrCodeTypeId FK
+        varchar(64) QrCodeTypeCode FK
     }
     QrCodeTypes {
         bigint Id PK
+        varchar(64) Code UK
+        bit IsSystemDefined
+        bit Active
+        varchar(36) CreatedBy
+        varchar(36) UpdatedBy
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
     OrganisationQrUsages {
         varchar(36) Id PK

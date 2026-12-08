@@ -1,11 +1,15 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Mime;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Nexora.Models.Exceptions;
 using NLog;
 using NLog.Config;
 using NLog.Web;
+using Shared.Application.Extensions;
 
 namespace Nexora.Api.Extensions;
 
@@ -13,7 +17,14 @@ internal static class ServiceCollectionExtensions
 {
     internal static void ConfigureLogging(this WebApplicationBuilder builder)
     {
+        if (!builder.Environment.IsDevelopment())
+        {
+            builder.WebHost.UseSetting(WebHostDefaults.DetailedErrorsKey, "false");
+        }
+
         builder.Logging.ClearProviders();
+        // UserManager debug events can include raw codes from custom validators.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Identity.UserManager", Microsoft.Extensions.Logging.LogLevel.Information);
         builder.UseNLog(new NLogAspNetCoreOptions
         {
             IncludeScopes = true,
@@ -33,12 +44,18 @@ internal static class ServiceCollectionExtensions
                 configuration.Variables["logDirectory"] = directory;
             }
 
+            if (builder.Environment.IsDevelopment())
+            {
+                NLog.Targets.DebuggerTarget startupOutput = new() { Name = "startupOutput", Layout = "${level:uppercase=true} ${message}" };
+                configuration.AddRule(NLog.LogLevel.Warn, NLog.LogLevel.Fatal, startupOutput, typeof(Program).FullName!);
+            }
+
             factory.Configuration = configuration;
             return factory;
         });
     }
 
-    internal static IServiceCollection AddNexoraApi(this IServiceCollection services)
+    internal static IServiceCollection AddNexoraApi(this IServiceCollection services, IConfiguration? configuration = null)
     {
         services.AddAuthorization();
         services.AddOpenApi();
@@ -50,9 +67,30 @@ internal static class ServiceCollectionExtensions
             HttpContext context = statusContext.HttpContext;
             ProblemDetailsFactory factory = context.RequestServices.GetRequiredService<ProblemDetailsFactory>();
             ProblemDetails problem = factory.CreateProblemDetails(context, context.Response.StatusCode);
-            await context.Response.WriteAsJsonAsync(problem, options: null, contentType: "application/problem+json",
+            await context.Response.WriteAsJsonAsync(problem, options: null, contentType: MediaTypeNames.Application.ProblemJson,
                 cancellationToken: context.RequestAborted);
         });
+        if (configuration is not null)
+        {
+            services.AddSharedServices(configuration);
+            IPAddress[] trustedProxies = configuration.GetSection("ForwardedHeaders:KnownProxies")
+                .GetChildren().Select(proxy => IPAddress.Parse(proxy.Value!)).ToArray();
+            if (trustedProxies.Length > 0)
+            {
+                services.Configure<ForwardedHeadersOptions>(options =>
+                {
+                    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+                    options.ForwardLimit = 1;
+                    options.KnownIPNetworks.Clear();
+                    options.KnownProxies.Clear();
+                    foreach (IPAddress proxy in trustedProxies)
+                    {
+                        options.KnownProxies.Add(proxy);
+                    }
+                });
+            }
+        }
+
         return services;
     }
 }
