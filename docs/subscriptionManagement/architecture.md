@@ -126,7 +126,17 @@ Permission checks and subscription entitlements are separate application concern
 
 ## Menus
 
-Menus are classified as Platform or Organisation. `MenuClaim` links menu items to catalogue permissions, and `OrderId` orders siblings. Menu visibility uses effective permissions in the relevant scope. Endpoints require separate authorisation.
+Organisation registration designates the registrant as the first member with the seeded Owner role. The registration workflow resolves `OWNER` in the `ORGANISATION` role type by seed code and stores the resolved role ID in the membership. The registration request carries no Owner ID or code. User creation, organisation creation and the Owner membership are one transaction. Registration and provisioning are not implemented.
+
+An Owner can invite an email address to the organisation. An invitation records the organisation, optional Organisation role, token hash, expiry and acceptance time. The recipient follows a link and signs in or registers before acceptance. Acceptance uses the selected Organisation role when present. Otherwise, it resolves the seeded Member role by code and uses its database ID. The workflow creates the membership and marks the invitation accepted in one transaction, including account creation when part of the same workflow. Invitation sending, account registration and acceptance are not implemented.
+
+
+The paginated role listing accepts a numeric `RoleTypeId` filter. Role assignment resolves the selected role and uses the membership for Organisation roles. Organisation administration is designed to restrict role visibility and assignment to the Organisation role type. Caller authorisation policies remain unimplemented.
+
+Organisation permission grants must reference an Organisation permission and a membership in the organisation being administered. Role claims carry permission codes rather than a foreign key to the permission catalogue. Claim assignment must resolve those codes against the catalogue and require the role, permission and any selected menu to share the Organisation scope. The existing foreign keys identify the referenced records. The shared claim service implements scoped Organisation role and direct member grants. It validates the relevant role type and permission catalogue records. Caller authorisation for these operations remains unimplemented.
+
+
+Menus are shared navigation items. `MenuClaim` associates a stored claim value and role type with an item. `OrderId` orders siblings. Menu item lookup filters on submitted claim values. Endpoint authorisation remains planned.
 
 ## Subscription Plans and Entitlements
 
@@ -203,5 +213,6 @@ The integration test design covers membership constraints, tenant isolation, per
 | Identity, organisation, permission, menu and subscription mappings | Implemented |
 | Membership operations, tenant authorisation, entitlements and subscription transitions | Design specified |
 | Shared `NexoraDbContext` and SQL Server registration | Implemented |
-| Migrations, module runtime services and automated business test cases | Not implemented |
+| Shared menu, role and claim administration, persistence migrations and shared integration tests | Implemented |
+| Subscription runtime services and module-specific business tests | Not implemented |
 | Scheduled cancellation, reactivation, grace periods and provider-driven transitions | Unspecified |

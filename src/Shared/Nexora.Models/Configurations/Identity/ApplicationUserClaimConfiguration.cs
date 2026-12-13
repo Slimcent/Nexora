@@ -20,6 +20,13 @@ public class ApplicationUserClaimConfiguration : IEntityTypeConfiguration<Applic
             .IsRequired()
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.Property(x => x.MenuId).HasMaxLength(36).IsUnicode(false);
+        builder.HasIndex(x => new { x.UserId, x.MenuId });
+        builder.HasOne(x => x.Menu)
+            .WithMany()
+            .HasForeignKey(x => x.MenuId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         TrackerProperties.Configure(builder);
     }
 }

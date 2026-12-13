@@ -25,6 +25,7 @@
   </Folder>
   <Folder Name="/docs/shared/">
     <File Path="docs/shared/architecture.md" />
+    <File Path="docs/shared/caching.md" />
     <File Path="docs/shared/decisions.md" />
     <File Path="docs/shared/logging.md" />
     <File Path="docs/shared/middleware.md" />
@@ -55,6 +56,9 @@
     <File Path="docs/subscriptionManagement/development/003-organisations-permissions-menus.md" />
   </Folder>
   <Folder Name="/src/" />
+  <Folder Name="/src/Shared/Infrastructure/">
+    <Project Path="src/Shared/Infrastructure/Nexora.Caching/Nexora.Caching.csproj" />
+  </Folder>
   <Folder Name="/src/QRManager/">
     <Project Path="src/QRManager/QRManager.Application/QRManager.Application.csproj" />
     <Project Path="src/QRManager/QRManager.Interface/QRManager.Interface.csproj" />
@@ -70,6 +74,9 @@
     <Project Path="src/SubscriptionManagement/SubscriptionManagement.Interface/SubscriptionManagement.Interface.csproj" />
   </Folder>
   <Folder Name="/tests/" />
+  <Folder Name="/tests/Caching/">
+    <Project Path="tests/Caching/Nexora.Caching.UnitTests/Nexora.Caching.UnitTests.csproj" />
+  </Folder>
   <Folder Name="/tests/QRManager/">
     <Project Path="tests/QRManager/QRManager.IntegrationTests/QRManager.IntegrationTests.csproj" />
     <Project Path="tests/QRManager/QRManager.UnitTests/QRManager.UnitTests.csproj" />

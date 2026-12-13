@@ -29,6 +29,7 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
         _auditSaves = new AuditSaveCoordinator(this, options, auditMetadataProvider ?? new AuditMetadataProvider(null, currentUser), logger);
     }
 
+    public DbSet<UserClaimBlacklist> UserClaimBlacklist => Set<UserClaimBlacklist>();
     public DbSet<UserType> UserTypes => Set<UserType>();
     public DbSet<Gender> Genders => Set<Gender>();
     public DbSet<RoleType> RoleTypes => Set<RoleType>();
@@ -38,8 +39,10 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
 
     public DbSet<Organisation> Organisations => Set<Organisation>();
+    public DbSet<OrganisationInvitation> OrganisationInvitations => Set<OrganisationInvitation>();
     public DbSet<OrganisationMembership> OrganisationMemberships => Set<OrganisationMembership>();
     public DbSet<Permission> Permissions => Set<Permission>();
+    public DbSet<OrganisationRolePermission> OrganisationRolePermissions => Set<OrganisationRolePermission>();
     public DbSet<OrganisationUserPermission> OrganisationUserPermissions => Set<OrganisationUserPermission>();
     public DbSet<Plan> Plans => Set<Plan>();
     public DbSet<Feature> Features => Set<Feature>();

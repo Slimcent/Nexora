@@ -15,7 +15,8 @@ public class OrganisationMembershipConfiguration : IEntityTypeConfiguration<Orga
         builder.Property(membership => membership.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
         builder.Property(membership => membership.OrganisationId).HasMaxLength(36).IsUnicode(false);
         builder.Property(membership => membership.UserId).HasMaxLength(36).IsUnicode(false);
-        builder.Property(membership => membership.RoleId).HasMaxLength(36).IsUnicode(false);
+        builder.Property(membership => membership.RoleId).HasMaxLength(36).IsUnicode(false).IsConcurrencyToken();
+        builder.Property(membership => membership.Active).IsConcurrencyToken();
 
         builder.HasIndex(membership => new { membership.OrganisationId, membership.UserId })
             .IsUnique()

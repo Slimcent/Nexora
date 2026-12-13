@@ -1,7 +1,9 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Nexora.Data.Context;
-using Nexora.Data.Extensions;
+using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Pagination;
 
@@ -9,11 +11,13 @@ namespace Nexora.Data.Repository;
 
 public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : class
 {
+    private readonly NexoraDbContext _context;
     private readonly DbSet<TEntity> _entities;
 
     public Repository(NexoraDbContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        _context = context;
         _entities = context.Set<TEntity>();
     }
 
@@ -22,20 +26,36 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
     public async Task<TEntity> AddAsync(TEntity entity, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return (await _entities.AddAsync(entity, cancellationToken)).Entity;
+        TEntity added = (await _entities.AddAsync(entity, cancellationToken)).Entity;
+        await _context.SaveChangesAsync(cancellationToken);
+        return added;
     }
 
     public void AddRange(IEnumerable<TEntity> entities) => _entities.AddRange(entities);
 
-    public Task AddRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default)
+    public async Task AddRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return _entities.AddRangeAsync(entities, cancellationToken);
+        await _entities.AddRangeAsync(entities, cancellationToken);
+        await _context.SaveChangesAsync(cancellationToken);
     }
 
     public TEntity Update(TEntity entity)
     {
-        _entities.Entry(entity).State = EntityState.Modified;
+        EntityEntry<TEntity> entry = _entities.Entry(entity);
+        if (entry.State == EntityState.Detached)
+        {
+            entry.State = EntityState.Modified;
+        }
+
+        return entity;
+    }
+
+    public async Task<TEntity> UpdateAsync(TEntity entity, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Update(entity);
+        await _context.SaveChangesAsync(cancellationToken);
         return entity;
     }
 
@@ -49,6 +69,7 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
         if (entity is not null)
         {
             update(entity);
+            await _context.SaveChangesAsync(cancellationToken);
         }
 
         return entity;
@@ -62,11 +83,23 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
         }
     }
 
+    public async Task UpdateRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        UpdateRange(entities);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
     public async Task<int> UpdateRangeAsync(Expression<Func<TEntity, bool>> predicate, Action<TEntity> update, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(update);
         List<TEntity> entities = await GetByAsync(predicate, tracking: true, cancellationToken: cancellationToken);
-        entities.ForEach(update);
+        if (entities.Count > 0)
+        {
+            entities.ForEach(update);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+
         return entities.Count;
     }
 
@@ -76,11 +109,17 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
         return true;
     }
 
+    public Task<bool> DeleteAsync(TEntity entity, CancellationToken cancellationToken = default) =>
+        DeleteAndSaveAsync(entity, cancellationToken);
+
     public bool Delete(Expression<Func<TEntity, bool>> predicate) =>
         GetSingleBy(predicate, tracking: true) is TEntity entity && Delete(entity);
 
-    public async Task<bool> DeleteAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default) =>
-        await GetSingleByAsync(predicate, tracking: true, cancellationToken: cancellationToken) is TEntity entity && Delete(entity);
+    public async Task<bool> DeleteAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default)
+    {
+        TEntity? entity = await GetSingleByAsync(predicate, tracking: true, cancellationToken: cancellationToken);
+        return await DeleteAndSaveAsync(entity, cancellationToken);
+    }
 
     public bool DeleteById(object id) => DeleteById([id]);
 
@@ -89,9 +128,16 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
     public Task<bool> DeleteByIdAsync(object id, CancellationToken cancellationToken = default) => DeleteByIdAsync([id], cancellationToken);
 
     public async Task<bool> DeleteByIdAsync(object?[] keyValues, CancellationToken cancellationToken = default) =>
-        await GetByIdAsync(keyValues, cancellationToken) is TEntity entity && Delete(entity);
+        await DeleteAndSaveAsync(await GetByIdAsync(keyValues, cancellationToken), cancellationToken);
 
     public void DeleteRange(IEnumerable<TEntity> entities) => _entities.RemoveRange(entities);
+
+    public async Task DeleteRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        DeleteRange(entities);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
 
     public int DeleteRange(Expression<Func<TEntity, bool>> predicate)
     {
@@ -103,7 +149,12 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
     public async Task<int> DeleteRangeAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default)
     {
         List<TEntity> entities = await GetByAsync(predicate, tracking: true, cancellationToken: cancellationToken);
-        DeleteRange(entities);
+        if (entities.Count > 0)
+        {
+            DeleteRange(entities);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+
         return entities.Count;
     }
 
@@ -171,13 +222,24 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
 
     public async Task<(IReadOnlyList<TEntity> Items, long TotalCount)> GetPagedItemsAsync(int pageNumber, int pageSize, Expression<Func<TEntity, bool>>? predicate = null, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, Func<IQueryable<TEntity>, IQueryable<TEntity>>? include = null, bool tracking = false, CancellationToken cancellationToken = default)
     {
-        PagedList<TEntity> page = await GetQueryable(predicate, include: include, tracking: tracking)
-            .GetPagedItems(pageNumber, pageSize, orderBy, cancellationToken);
+        IQueryable<TEntity> query = GetQueryable(predicate, include: include, tracking: tracking);
+        PagedList<TEntity> page = await PaginationExtensions.ReadPageAsync(query, OrderByPrimaryKey(query, orderBy), pageNumber, pageSize, cancellationToken);
         return (page, page.MetaData.TotalCount);
     }
 
     public Task<PagedList<TEntity>> GetPagedItemsAsync(RequestParameters parameters, Expression<Func<TEntity, bool>>? predicate = null, IReadOnlyDictionary<string, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>>? approvedSorts = null, Func<IQueryable<TEntity>, IQueryable<TEntity>>? include = null, bool tracking = false, CancellationToken cancellationToken = default)
-        => GetQueryable(predicate, include: include, tracking: tracking).GetPagedItems(parameters, approvedSorts, cancellationToken);
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null;
+        if (!string.IsNullOrWhiteSpace(parameters.OrderBy)
+            && (approvedSorts is null || !approvedSorts.TryGetValue(parameters.OrderBy.Trim(), out orderBy) || orderBy is null))
+        {
+            throw new ArgumentException("OrderBy must identify an approved sort.", nameof(parameters));
+        }
+
+        IQueryable<TEntity> query = GetQueryable(predicate, include: include, tracking: tracking);
+        return PaginationExtensions.ReadPageAsync(query, OrderByPrimaryKey(query, orderBy), parameters.PageNumber, parameters.PageSize, cancellationToken);
+    }
 
     public bool Any(Expression<Func<TEntity, bool>>? predicate = null) => Filter(predicate).Any();
 
@@ -198,19 +260,43 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
     public Task<long> SumAsync(Expression<Func<TEntity, long>> selector, Expression<Func<TEntity, bool>>? predicate = null, CancellationToken cancellationToken = default) =>
         Filter(predicate).SumAsync(selector, cancellationToken);
 
+    public Task<List<TResult>> SelectAsync<TResult>(Expression<Func<TEntity, TResult>> selector, CancellationToken cancellationToken = default) =>
+        GetQueryable().Select(selector).ToListAsync(cancellationToken);
+
     public Task<List<TResult>> SelectAsync<TResult>(Expression<Func<TEntity, bool>> predicate, Expression<Func<TEntity, TResult>> selector, CancellationToken cancellationToken = default) =>
         GetQueryable(predicate).Select(selector).ToListAsync(cancellationToken);
+
+    private async Task<bool> DeleteAndSaveAsync(TEntity? entity, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (entity is null)
+        {
+            return false;
+        }
+
+        Delete(entity);
+        await _context.SaveChangesAsync(cancellationToken);
+        return true;
+    }
 
     private IQueryable<TEntity> Filter(Expression<Func<TEntity, bool>>? predicate) =>
         predicate is null ? _entities : _entities.Where(predicate);
 
-    private static IQueryable<TEntity> ApplyOrdering(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy, bool stabilise)
+    private IQueryable<TEntity> ApplyOrdering(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy, bool stabilise) =>
+        stabilise ? OrderByPrimaryKey(query, orderBy) : orderBy is null ? query : orderBy(query);
+
+    private IOrderedQueryable<TEntity> OrderByPrimaryKey(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy)
     {
-        if (orderBy is not null)
+        IKey primaryKey = _context.Model.FindEntityType(typeof(TEntity))?.FindPrimaryKey()
+            ?? throw new InvalidOperationException($"Stable ordering requires a primary key for {typeof(TEntity).Name}.");
+        IOrderedQueryable<TEntity>? ordered = orderBy?.Invoke(query);
+        foreach (IProperty property in primaryKey.Properties)
         {
-            query = orderBy(query);
+            string key = property.Name;
+            ordered = ordered is null ? query.OrderBy(x => EF.Property<object>(x, key)) : ordered.ThenBy(x => EF.Property<object>(x, key));
         }
 
-        return stabilise ? query.ApplyStableOrdering() : query;
+        return ordered!;
     }
 }

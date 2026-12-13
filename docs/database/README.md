@@ -10,7 +10,7 @@ Column types use SQL Server mappings. Required or nullable status follows Fluent
 
 | Guide | Configured tables | Scope |
 | --- | ---: | --- |
-| [Identity](identity.md) | 14 | Accounts, roles, claims, logins, tokens, profiles, genders and addresses |
+| [Identity](identity.md) | 15 | Accounts, roles, claims, user exclusions, logins, tokens, profiles, genders and addresses |
 | [Organisations and permissions](organisations.md) | 4 | Tenants, memberships, permission catalogue and direct grants |
 | [Menus](menus.md) | 2 | Navigation hierarchy and permission links |
 | [Subscriptions](subscriptions.md) | 6 | Plans, features, entitlements and subscription state and history |
@@ -37,9 +37,9 @@ Other timestamp columns follow their individual mappings.
 
 | Component | Status |
 | --- | --- |
-| Entity definitions and mappings | Implemented. The repository configures 39 tables, including Identity login and provider token types. |
+| Entity definitions and mappings | Implemented. The repository configures 40 tables, including Identity login and provider token types. |
 | `NexoraDbContext` and automatic tracking updates | Implemented |
-| [SQL Server migrations](../shared/data/migrations.md) | All six migrations through `TrackAuditOutcomes` applied to the local `NexoraDb` database |
+| [SQL Server migrations](../shared/data/migrations.md) | The last documented upgrade of the persistent local `NexoraDb` reached `TrackAuditOutcomes`. The repository includes forward migrations through `AddPlanEntitlementId`. Recent schema changes were exercised in isolated test databases. The current migration history of the persistent database was not checked during the documentation review. |
 | [Foundation reference data](../shared/data/seeding.md) | Twelve independently versioned operations manage foundation lookups, roles, administration permissions and menu links. |
 | [Seed completion and migration history](seeding/seed-history.md) | Applied migrations and seed completion have separate history tables. |
 | Local initialization | Development supports automatic LocalDB migration and versioned seeding. Production initialization is explicit. |

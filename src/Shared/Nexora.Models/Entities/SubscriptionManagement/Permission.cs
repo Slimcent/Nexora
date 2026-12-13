@@ -5,9 +5,11 @@ namespace Nexora.Models.Entities.SubscriptionManagement;
 
 public class Permission : ITracker, IAuditable
 {
+    // Defines an available action within the system
+
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public long RoleTypeId { get; set; }
-    public string Code { get; set; } = string.Empty;
+    public string ClaimValue { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public bool Active { get; set; } = true;

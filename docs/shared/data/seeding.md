@@ -118,7 +118,7 @@ sequenceDiagram
 
 In Development, `InitializeDevelopmentDatabaseAsync` validates initial account settings, applies pending migrations through EF and then calls the seed coordinator for a configured SQL Server LocalDB target. `DatabaseInitialization:Automatic` controls this behaviour and defaults to true. A later Development startup checks the migration state and `SeedHistory`; completed seed bodies remain skipped.
 
-Production startup performs no automatic migration or seeding. Schema migrations are applied separately through database tooling. The explicit `--seed-reference-data` command runs the coordinator against the migrated database and exits. Early migrations contain the historical reference baseline. The current model leaves reference-data inserts to the versioned coordinator. Seed history tracks completion of the operational check independently of EF migration history. [Migrations](migrations.md)
+Production startup performs no automatic migration or seeding. Schema migrations are applied separately through database tooling. The explicit `--seed-reference-data` command runs the coordinator against the migrated database, and exits. Early migrations contain the historical reference baseline. The current model leaves reference-data inserts to the versioned coordinator. Seed history tracks completion of the operational check independently of EF migration history. [Migrations](migrations.md)
 
 A new lookup table adds its schema migration and a registered seed operation after any prerequisites. An addition to an existing catalogue uses a new version of its existing operation code, stages the new values and retains earlier registrations. The completion key is the operation code and version, independent of lookup row IDs.
 

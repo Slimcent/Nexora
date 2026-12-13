@@ -23,15 +23,16 @@ public class MenuClaimConfiguration : IEntityTypeConfiguration<MenuClaim>
             .HasMaxLength(36)
             .IsUnicode(false);
 
-        builder.Property(menuClaim => menuClaim.PermissionId)
+        builder.Property(menuClaim => menuClaim.ClaimValue)
             .IsRequired()
-            .HasMaxLength(36)
+            .HasMaxLength(128)
             .IsUnicode(false);
 
         builder.HasIndex(menuClaim => new
         {
             menuClaim.MenuId,
-            menuClaim.PermissionId
+            menuClaim.RoleTypeId,
+            menuClaim.ClaimValue
         }).IsUnique();
 
         builder.HasOne(menuClaim => menuClaim.Menu)
@@ -39,9 +40,9 @@ public class MenuClaimConfiguration : IEntityTypeConfiguration<MenuClaim>
             .HasForeignKey(menuClaim => menuClaim.MenuId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(menuClaim => menuClaim.Permission)
+        builder.HasOne(menuClaim => menuClaim.RoleType)
             .WithMany()
-            .HasForeignKey(menuClaim => menuClaim.PermissionId)
+            .HasForeignKey(menuClaim => menuClaim.RoleTypeId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.Property(menuClaim => menuClaim.Active)

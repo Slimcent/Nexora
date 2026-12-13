@@ -19,13 +19,7 @@ public class MenuConfiguration : IEntityTypeConfiguration<Menu>
         builder.Property(menu => menu.Icon).HasMaxLength(100).IsUnicode();
         builder.Property(menu => menu.ParentMenuId).HasMaxLength(36).IsUnicode(false);
 
-        builder.HasIndex(menu => new { menu.RoleTypeId, menu.ParentMenuId, menu.OrderId });
-
-        builder.HasOne(menu => menu.RoleType)
-            .WithMany()
-            .HasForeignKey(menu => menu.RoleTypeId)
-            .IsRequired()
-            .OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(menu => new { menu.ParentMenuId, menu.OrderId });
 
         builder.HasOne(menu => menu.ParentMenu)
             .WithMany(parent => parent.SubMenus)

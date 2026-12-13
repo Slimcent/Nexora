@@ -76,7 +76,9 @@ Nexora/
 │       ├── Nexora.Api/
 │       ├── Nexora.Data/
 │       ├── Nexora.Models/
-│       └── Shared.Application/
+│       ├── Shared.Application/
+│       └── Infrastructure/
+│           └── Nexora.Caching/
 │
 ├── tests/
 │   ├── SubscriptionManagement/
@@ -86,6 +88,9 @@ Nexora/
 │   ├── QRManager/
 │   │   ├── QRManager.UnitTests/
 │   │   └── QRManager.IntegrationTests/
+│   │
+│   ├── Caching/
+│   │   └── Nexora.Caching.UnitTests/
 │   │
 │   └── Shared/
 │       └── Nexora.IntegrationTests/
@@ -130,7 +135,9 @@ Nexora/
 └── README.md
 ```
 
-The repository contains eight source projects and five test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+The repository contains nine source projects and six test projects. The Markdown documentation is tracked under `docs/` and included in the solution.
+
+Shared infrastructure projects are organised under `src/Shared/Infrastructure/`. The background processing design reserves `src/Shared/Infrastructure/Nexora.BackgroundServices/` for a separate project. Its implementation status is **Not implemented**.
 
 ### Solution Organisation
 
@@ -156,10 +163,13 @@ flowchart TB
     SH --> DATA["Nexora.Data"]
     SH --> MODELS["Nexora.Models"]
     SH --> SHAREDAPP["Shared.Application"]
+    SH --> INFRA["Infrastructure"]
+    INFRA --> CACHE["Nexora.Caching"]
 
     TEST --> ST["SubscriptionManagement Tests"]
     TEST --> QT["QRManager Tests"]
     TEST --> IT["Nexora Integration Tests"]
+    TEST --> CT["Nexora.Caching.UnitTests"]
 
     DOC --> SD["SubscriptionManagement Documentation"]
     DOC --> QD["QRManager Documentation"]
@@ -180,7 +190,8 @@ flowchart TB
 | `Nexora.Api` | HTTP endpoints, middleware, authentication configuration and dependency injection |
 | `Nexora.Data` | `NexoraDbContext`, Repository, Unit of Work, transactions and migrations |
 | `Nexora.Models` | Domain entities, EF Core Fluent API configurations and shared model interfaces |
-| `Shared.Application` | Reusable application services across modules, including IP geolocation |
+| `Shared.Application` | Reusable application services across modules, including IP geolocation and role and claim management |
+| `Nexora.Caching` | HybridCache registration, optional Redis and a generic cache contract |
 
 ### 4.2 Test Projects
 
@@ -227,7 +238,9 @@ flowchart TB
     API --> QA
     API --> DATA
     API --> SHAREDAPP
+    API --> CACHE["Nexora.Caching"]
     SHAREDAPP --> MODELS
+    SHAREDAPP --> DATA
 
     SA --> SI
     SA --> MODELS
@@ -243,11 +256,21 @@ flowchart TB
     DATA --> MODELS
 ```
 
-`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services from `Shared.Application`. Shared services depend on contracts and DTOs in `Nexora.Models`. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`.
+`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services and `AddApplicationCaching` to register the [cache infrastructure](caching.md). Shared services use DTOs in `Nexora.Models`. `RoleClaimService` resolves Identity managers and Unit of Work through the scoped `IServiceFactory`. The role and claims controllers expose role management, membership changes and claim operations. The API reads named operations from its v1 OpenAPI document. The `MenuService` registration establishes the service boundary for menu management. Nexora.Data owns the shared context and transaction infrastructure. Other services continue to use their existing dependencies. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`. [Identity role and claim management](../database/identity.md#role-and-claim-management)
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 
 The diagram reflects the project references in the solution. `Nexora.Data` is the persistence boundary for contracts owned by both modules.
+
+### Role claim model
+
+Platform roles use Identity user-role assignments. Organisation roles use memberships scoped to one organisation. Organisation invitations store an optional selected role and a token hash. Registration resolves the seeded Owner and invitation acceptance resolves the seeded Member when no role was selected. [Organisation access and invitations](../subscriptionManagement/architecture.md)
+
+`ApplicationRoleClaim` represents a permission assigned to an `ApplicationRole`. It inherits `Id`, `RoleId`, `ClaimType` and `ClaimValue` from ASP.NET Core Identity. The owning role is required. An optional `MenuId` associates the grant with a menu and supports grouping by menu. The claim value can represent the stable identifier of a supported API endpoint permission.
+
+Role claims are inherited through a role. Direct user claims are attached to a user. A user blacklist entry records a global or menu-scoped exclusion from that user's permissions.
+
+The entity implements `ITracker` with `Active`, `CreatedBy`, `UpdatedBy`, `CreatedAt` and `UpdatedAt`. NexoraDbContext applies timestamps and available actor metadata during persistence. The existing audit pipeline recognises the entity through `IAuditable`. [Role claim columns and constraints](../database/identity.md#role-claim-columns-and-constraints)
 
 ## 6. Application Request Flow
 
@@ -367,7 +390,7 @@ Transaction coordination also accounts for subscription changes that affect the 
 
 ## 9. Security Architecture
 
-The security architecture combines authentication, organisation-scoped authorisation and subscription entitlements.
+The security design combines runtime authentication, organisation-scoped authorisation and subscription entitlements. Runtime authentication and caller authorisation remain planned.
 
 Authentication establishes user identity. Membership and permission validation determine access to organisation resources.
 
@@ -375,9 +398,11 @@ Subscription entitlements determine whether a feature is available under the org
 
 Public QR redirects do not require authentication. Redirect resolution validates the public code, QR status and configured website.
 
-Tenant isolation is enforced through application-level ownership checks and tenant-aware persistence operations.
+Implemented claim and membership operations scope persistence to the selected organisation. These data checks do not authenticate callers or authorise them to administer the selected organisation.
 
-Platform and organisation menus share the permission catalogue. Menu queries resolve visibility from effective permissions in the selected scope. Endpoints require separate authorisation checks.
+`GetRouteNames()` reads operation IDs from the configured OpenAPI document. Route-name retrieval is read-only. The permission catalogue is stored independently in `Permissions`, and startup does not import endpoint names into it.
+
+Organisation role permissions are scoped by organisation and role. Direct member permissions remain scoped by membership. Role claim retrieval groups assigned claims by matching active menu associations within the selected role type and organisation scope.
 
 ## 10. Testing Architecture
 
@@ -402,7 +427,7 @@ flowchart TB
     UOW --> SQLITE
 ```
 
-Each relational test owns an in-memory SQLite connection and arranges its own records. Context tests validate the SQL Server model and generated DDL without opening a server connection. SQL Server Testcontainers and executable module-specific tests remain design items. [Shared data test responsibilities](data/README.md#tests)
+Shared relational tests use independent SQLite databases for service scenarios and isolated LocalDB databases for SQL Server migration, locking and cursor checks. Context tests also validate the SQL Server model and generated DDL without a live connection. SQL Server Testcontainers remain a design item. [Shared data test responsibilities](data/README.md#tests)
 
 ## 11. Deployment Architecture
 
@@ -442,12 +467,12 @@ The billing integration design places provider communication and webhook process
 | ORM | Entity Framework Core |
 | Authentication | ASP.NET Core Identity |
 | Unit Testing | xUnit |
-| Integration Testing | xUnit and Testcontainers |
+| Integration Testing | xUnit, ASP.NET Core TestServer, SQLite and SQL Server LocalDB |
 | Containerisation | Docker |
 | CI/CD | GitHub Actions |
 | Observability | OpenTelemetry |
 
-The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNetCore.SwaggerUI.
+The API uses Swashbuckle for OpenAPI generation and development Swagger UI. `AddNexoraApi` registers the document, operation filters and one scoped MVC validation filter. `AddSharedServices` registers the scoped service factory, role claim service and menu service, and scans `Nexora.Models` for validators and AutoMapper profiles. [API documentation and validation](application-responses.md) · [Mapping and pagination](data/pagination.md)
 
 ## 13. Implementation Status
 
@@ -457,6 +482,7 @@ The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNet
 | Entity models, Fluent API mappings and transactional automatic auditing | Implemented |
 | `NexoraDbContext`, SQL Server registration, entity tracking and shared persistence tests | Implemented |
 | Repository, Unit of Work and explicit transaction coordination | Implemented |
-| Migrations, runtime authentication, business endpoints and module business test cases | Not implemented |
+| SQL Server migrations, menu administration, role and claim administration, and permission catalogue reads | Implemented |
+| Runtime authentication, caller authorisation and endpoint permission enforcement | Not implemented |
 
 The [database guide](../database/README.md) records the configured schema. The [auditing guide](../database/auditing.md) describes event outcomes, optional locations and durable actor and target snapshots.

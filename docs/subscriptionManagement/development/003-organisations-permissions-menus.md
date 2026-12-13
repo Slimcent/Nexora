@@ -6,7 +6,7 @@
 
 The [database guide](../../database/README.md) records configured fields, keys and relationships. Identity continues to hold role permissions and direct platform claims. Organisation-specific additions attach to a membership.
 
-## Implementation Status
+## Foundation milestone status
 
 **Implemented** — entities and mappings.
 
@@ -14,6 +14,8 @@ The [database guide](../../database/README.md) records configured fields, keys a
 
 **Not implemented** — `NexoraDbContext`, migrations, authorisation and menu retrieval.
 
-## Verification
+Current status is recorded in [Organisations and permissions](../../database/organisations.md), [Menus](../../database/menus.md) and [SQL Server migrations](../../shared/data/migrations.md).
+
+## Foundation milestone verification
 
 Solution restore and build succeeded with .NET 10 using one MSBuild worker. The build reported zero warnings and zero errors. The test command exited successfully and ran zero tests because the test projects contain no executable test cases.

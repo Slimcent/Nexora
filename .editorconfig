@@ -1,6 +1,8 @@
 root = true
 
 [*.cs]
+# Keep readable statements and LINQ chains on one line. Wrap when it improves readability.
+# Use explicit types, descriptive names, braces for control flow and blank lines between logical sections.
 # End handwritten source files immediately after the final character.
 insert_final_newline = false
 trim_trailing_whitespace = true

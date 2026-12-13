@@ -13,11 +13,11 @@ public class PermissionConfiguration : IEntityTypeConfiguration<Permission>
         builder.HasKey(permission => permission.Id);
 
         builder.Property(permission => permission.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
-        builder.Property(permission => permission.Code).IsRequired().HasMaxLength(128).IsUnicode(false);
+        builder.Property(permission => permission.ClaimValue).IsRequired().HasMaxLength(128).IsUnicode(false);
         builder.Property(permission => permission.Name).IsRequired().HasMaxLength(200).IsUnicode();
         builder.Property(permission => permission.Description).HasMaxLength(1000).IsUnicode();
 
-        builder.HasIndex(permission => permission.Code).IsUnique();
+        builder.HasIndex(permission => permission.ClaimValue).IsUnique();
 
         builder.HasOne(permission => permission.RoleType)
             .WithMany()

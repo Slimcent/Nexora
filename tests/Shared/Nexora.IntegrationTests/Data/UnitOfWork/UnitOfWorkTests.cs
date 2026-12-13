@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -76,6 +77,39 @@ public class UnitOfWorkTests
         Assert.Empty(context.Organisations.AsNoTracking());
         await unit.BeginTransactionAsync();
         await unit.RollbackTransactionAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RepositoryAsyncWritesShareTheTransactionAndPersistOnlyOnCommit(bool commit)
+    {
+        using SqliteTestDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await using DataUnitOfWork unit = new(context);
+        await using (IUnitOfWorkTransaction transaction = await unit.BeginTransactionScopeAsync(IsolationLevel.Serializable))
+        {
+            unit.GetRepository<Plan>().Add(new Plan { Code = "shared", Name = "Shared context" });
+            await unit.GetRepository<Organisation>().AddAsync(new Organisation { Name = "Scoped write" });
+            Assert.NotNull(context.Database.CurrentTransaction);
+            Assert.True(await context.Organisations.AnyAsync());
+            Assert.True(await context.Plans.AnyAsync(x => x.Code == "shared"));
+            if (commit)
+            {
+                await transaction.CommitAsync();
+            }
+        }
+
+        Assert.Null(context.Database.CurrentTransaction);
+        Assert.Equal(commit, await context.Organisations.AnyAsync());
+        Assert.Equal(commit, await context.Plans.AnyAsync(x => x.Code == "shared"));
+        if (!commit)
+        {
+            Assert.Empty(context.ChangeTracker.Entries());
+        }
+
+        await using IUnitOfWorkTransaction next = await unit.BeginTransactionScopeAsync(IsolationLevel.Serializable);
+        await next.CommitAsync();
     }
 
     [Theory]

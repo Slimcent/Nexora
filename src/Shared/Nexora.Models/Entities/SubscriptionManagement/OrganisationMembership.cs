@@ -5,6 +5,8 @@ namespace Nexora.Models.Entities.SubscriptionManagement;
 
 public class OrganisationMembership : ITracker, IAuditable
 {
+    // Connects a user to a company and identifies their role
+
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string OrganisationId { get; set; } = string.Empty;
     public string UserId { get; set; } = string.Empty;

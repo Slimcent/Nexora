@@ -1,5 +1,5 @@
+using Nexora.Data.Extensions;
 using System.Data;
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Nexora.Data.Context;
@@ -147,39 +147,6 @@ public static class SeedApplicationData
         }
     }
 
-    internal static async Task AcquireSeedLock(NexoraDbContext context, CancellationToken cancellationToken)
-    {
-        IDbContextTransaction transaction = context.Database.CurrentTransaction
-            ?? throw new InvalidOperationException("An active database transaction is required for seeding.");
-
-        await using DbCommand command = context.Database.GetDbConnection().CreateCommand();
-
-        command.Transaction = transaction.GetDbTransaction();
-        command.CommandTimeout = context.Database.GetCommandTimeout() ?? command.CommandTimeout;
-
-        command.CommandText = """
-            DECLARE @result int;
-
-            EXEC @result = sys.sp_getapplock
-                @Resource = @resource,
-                @LockMode = N'Exclusive',
-                @LockOwner = N'Transaction';
-
-            SELECT @result;
-            """;
-
-        DbParameter parameter = command.CreateParameter();
-        parameter.ParameterName = "@resource";
-        parameter.Value = SeedingConstants.Operations.LockResource;
-        command.Parameters.Add(parameter);
-
-        object? result = await command.ExecuteScalarAsync(cancellationToken);
-
-        if (result is not int lockResult || lockResult < 0)
-        {
-            throw new InvalidOperationException(
-                $"Could not acquire the database lock for reference-data seeding. Result: {result ?? "NULL"}.");
-        }
-    }
-
+    internal static Task AcquireSeedLock(NexoraDbContext context, CancellationToken cancellationToken) =>
+        context.AcquireApplicationLockAsync(SeedingConstants.Operations.LockResource, cancellationToken);
 }

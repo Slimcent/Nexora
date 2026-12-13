@@ -1,0 +1,94 @@
+using Microsoft.AspNetCore.Mvc;
+using Nexora.Api.Documentation.Attributes;
+using Nexora.Api.Documentation.Definitions.Keys;
+using Nexora.Api.Extensions;
+using Nexora.Models.Dtos.Requests;
+using Nexora.Models.Dtos.Responses;
+using Nexora.Models.Results;
+using Shared.Application.Interfaces;
+
+namespace Nexora.Api.Controllers;
+
+[ApiController]
+[Route("api/claims")]
+public sealed class ClaimsController : ControllerBase
+{
+    private readonly IRoleClaimService _roleClaimService;
+
+    public ClaimsController(IRoleClaimService roleClaimService)
+    {
+        _roleClaimService = roleClaimService;
+    }
+
+    [HttpGet("get-role-claims", Name = "get-role-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.GetRoleClaims)]
+    public async Task<IActionResult> GetRoleClaims([FromQuery] RoleIdRequest request)
+    {
+        Result<List<MenuClaimsResponse>> result = await _roleClaimService.GetRoleClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpPatch("update-role-claims", Name = "update-role-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.UpdateRoleClaims)]
+    public async Task<IActionResult> UpdateRoleClaims([FromBody] UpdateRoleClaimsRequest request)
+    {
+        Result<bool> result = await _roleClaimService.UpdateRoleClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpGet("get-user-claims", Name = "get-user-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.GetUserClaims)]
+    public async Task<IActionResult> GetUserClaims([FromQuery] GetUserClaimsRequest request)
+    {
+        Result<List<string>> result = await _roleClaimService.GetUserClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpGet("get-all-user-claims", Name = "get-all-user-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.GetAllClaimsForUser)]
+    public async Task<IActionResult> GetAllClaimsForUser([FromQuery] UserRequest request)
+    {
+        Result<List<AllUserMenuClaimsResponse>> result = await _roleClaimService.GetAllClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpPut("replace-user-claims", Name = "replace-user-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.ReplaceUserClaims)]
+    public async Task<IActionResult> ReplaceUserClaims([FromBody] EditClaimsRequest request)
+    {
+        Result<bool> result = await _roleClaimService.UpdateUserClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpPatch("add-user-claims", Name = "add-user-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.AddUserClaims)]
+    public async Task<IActionResult> AddUserClaims([FromBody] UpdateClaimsRequest request)
+    {
+        Result<bool> result = await _roleClaimService.UpdateUserClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpGet("get-all-claims", Name = "get-all-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.GetAllClaims)]
+    public async Task<IActionResult> GetAllClaims()
+    {
+        Result<List<MenuClaimsResponse>> result = await _roleClaimService.GetAllClaims();
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpGet("get-all-permissions", Name = "get-all-permissions")]
+    [ApiDocumentation(PermissionDocumentationKeys.GetPermissions)]
+    public async Task<IActionResult> GetPermissions([FromQuery] GetPermissionRequest request)
+    {
+        Result<List<PermissionResponse>> result = await _roleClaimService.GetPermissions(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [HttpGet("get-route-names", Name = "get-route-names")]
+    [ApiDocumentation(ClaimsDocumentationKeys.GetRouteNames)]
+    public async Task<IActionResult> GetRouteNames()
+    {
+        Result<List<RouteNameResponse>> result = await _roleClaimService.GetRouteNames();
+        return result.ToActionResult(HttpContext);
+    }
+}
