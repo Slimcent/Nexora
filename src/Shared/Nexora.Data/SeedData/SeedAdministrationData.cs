@@ -23,14 +23,14 @@ internal static class SeedAdministrationData
         }
 
         string[] codes = SeedingConstants.Administration.PermissionCodes.ToArray();
-        List<Permission> permissions = await context.Permissions.AsNoTracking().Where(permission => codes.Contains(permission.Code))
+        List<Permission> permissions = await context.Permissions.AsNoTracking().Where(permission => codes.Contains(permission.ClaimValue))
             .ToListAsync(cancellationToken);
         if (permissions.Any(permission => permission.RoleTypeId != id))
         {
             throw new InvalidOperationException("An administration permission belongs to a different role type.");
         }
 
-        HashSet<string> existingPermissions = permissions.Select(permission => permission.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> existingPermissions = permissions.Select(permission => permission.ClaimValue).ToHashSet(StringComparer.OrdinalIgnoreCase);
         HashSet<string> existingClaims = (await context.RoleClaims.AsNoTracking()
             .Where(claim => claim.RoleId == role.Id && claim.ClaimType == SeedingConstants.Administration.ClaimType)
             .Select(claim => claim.ClaimValue!).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
@@ -38,7 +38,7 @@ internal static class SeedAdministrationData
         {
             if (!existingPermissions.Contains(code))
             {
-                Permission permission = new() { Code = code, Name = code };
+                Permission permission = new() { ClaimValue = code, Name = code };
                 if (tracked is not null)
                 {
                     permission.RoleType = tracked;
@@ -55,7 +55,7 @@ internal static class SeedAdministrationData
             {
                 context.RoleClaims.Add(new ApplicationRoleClaim
                 {
-                    Role = role, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = code
+                    Role = role, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = code, Active = true
                 });
             }
         }
@@ -65,48 +65,32 @@ internal static class SeedAdministrationData
     {
         NexoraDbContext context = batch.Context;
         (long? id, RoleType? tracked) = (await batch.ReadRoleTypes(cancellationToken))[SeedingConstants.RoleTypes.PlatformCode];
-        Menu? menu = id is long roleTypeId
-            ? await context.Menus.SingleOrDefaultAsync(menu => menu.RoleTypeId == roleTypeId && menu.ParentMenuId == null
-                && menu.Name == SeedingConstants.Administration.MenuName, cancellationToken)
-            : null;
+        Menu? menu = await context.Menus.SingleOrDefaultAsync(x => x.ParentMenuId == null && x.Name == SeedingConstants.Administration.MenuName, cancellationToken);
         if (menu is null)
         {
             menu = new Menu { Name = SeedingConstants.Administration.MenuName };
-            if (tracked is not null)
-            {
-                menu.RoleType = tracked;
-            }
-            else
-            {
-                menu.RoleTypeId = id!.Value;
-            }
-
             context.Menus.Add(menu);
         }
 
-        string[] codes = SeedingConstants.Administration.PermissionCodes.ToArray();
-        Dictionary<string, Permission> permissions = await context.Permissions.AsNoTracking()
-            .Where(permission => codes.Contains(permission.Code))
-            .ToDictionaryAsync(permission => permission.Code, StringComparer.OrdinalIgnoreCase, cancellationToken);
-        foreach (Permission permission in context.Permissions.Local)
+        HashSet<string> existingClaims = id is long roleTypeId
+            ? (await context.MenuClaims.AsNoTracking().Where(x => x.MenuId == menu.Id && x.RoleTypeId == roleTypeId)
+                .Select(x => x.ClaimValue).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new(StringComparer.OrdinalIgnoreCase);
+        foreach (string code in SeedingConstants.Administration.PermissionCodes)
         {
-            permissions[permission.Code] = permission;
-        }
-
-        HashSet<string> existingLinks = (await context.MenuClaims.AsNoTracking().Where(link => link.MenuId == menu.Id)
-            .Select(link => link.PermissionId).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
-        foreach (string code in codes)
-        {
-            Permission permission = permissions[code];
-            if (permission.RoleType?.Code != SeedingConstants.RoleTypes.PlatformCode && permission.RoleTypeId != id)
+            if (existingClaims.Add(code))
             {
-                throw new InvalidOperationException("An administration menu permission belongs to a different role type.");
-            }
+                MenuClaim claim = new() { Menu = menu, ClaimValue = code };
+                if (tracked is not null)
+                {
+                    claim.RoleType = tracked;
+                }
+                else
+                {
+                    claim.RoleTypeId = id!.Value;
+                }
 
-            if (!existingLinks.Contains(permission.Id))
-            {
-                MenuClaim link = new() { Menu = menu, PermissionId = permission.Id };
-                context.MenuClaims.Add(link);
+                context.MenuClaims.Add(claim);
             }
         }
     }
