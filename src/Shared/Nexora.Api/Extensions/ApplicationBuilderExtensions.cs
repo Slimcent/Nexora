@@ -23,7 +23,7 @@ internal static class ApplicationBuilderExtensions
 
         if (app.Environment.IsDevelopment())
         {
-            app.MapOpenApi();
+            app.UseSwagger(options => options.RouteTemplate = "openapi/{documentName}.json");
 
             app.UseSwaggerUI(options =>
             {

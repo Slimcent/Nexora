@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Nexora.Data.Context;
 using Nexora.Data.SeedData;
 
@@ -34,7 +35,13 @@ internal static class StartupExtensions
         if (command == StartupCommand.SeedReferenceData)
         {
             await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
-            await SeedApplicationData.EnsurePopulated(scope.ServiceProvider.GetRequiredService<NexoraDbContext>());
+            NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
+            if ((await context.Database.GetPendingMigrationsAsync()).Any())
+            {
+                throw new InvalidOperationException("Apply the pending database migrations before running reference-data initialisation.");
+            }
+
+            await SeedApplicationData.EnsurePopulated(context);
             return 0;
         }
 
@@ -46,6 +53,7 @@ internal static class StartupExtensions
         if (command == StartupCommand.Serve)
         {
             app.ConfigurePipeline();
+            app.MapControllers();
             await app.RunAsync();
         }
 

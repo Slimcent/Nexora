@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Nexora.Caching.Extensions;
+using Nexora.Api.Filters;
 using Nexora.Models.Exceptions;
 using NLog;
 using NLog.Config;
@@ -58,8 +60,17 @@ internal static class ServiceCollectionExtensions
     internal static IServiceCollection AddNexoraApi(this IServiceCollection services, IConfiguration? configuration = null)
     {
         services.AddAuthorization();
-        services.AddOpenApi();
-        services.AddMvcCore();
+        services.AddSwaggerGen(options =>
+        {
+            options.SwaggerDoc("v1", new Microsoft.OpenApi.OpenApiInfo { Title = "Nexora API", Version = "v1" });
+            options.OperationFilter<Nexora.Api.Documentation.Filters.ApiDocumentationOperationFilter>();
+            options.OperationFilter<Nexora.Api.Documentation.Filters.DeviceLocationHeaderOperationFilter>();
+        });
+        services.AddScoped<ValidationFilter>();
+        services.AddControllers(options =>
+        {
+            options.Filters.AddService<ValidationFilter>();
+        });
         services.AddProblemDetails(options => options.CustomizeProblemDetails = GlobalExceptionHandler.EnrichProblemDetails);
         services.AddExceptionHandler<GlobalExceptionHandler>();
         services.Configure<StatusCodePagesOptions>(options => options.HandleAsync = async statusContext =>
@@ -73,6 +84,7 @@ internal static class ServiceCollectionExtensions
         if (configuration is not null)
         {
             services.AddSharedServices(configuration);
+            services.AddApplicationCaching(configuration);
             IPAddress[] trustedProxies = configuration.GetSection("ForwardedHeaders:KnownProxies")
                 .GetChildren().Select(proxy => IPAddress.Parse(proxy.Value!)).ToArray();
             if (trustedProxies.Length > 0)
