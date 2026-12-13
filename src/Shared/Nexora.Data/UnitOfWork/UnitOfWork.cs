@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Nexora.Data.Context;
 using Nexora.Data.Interfaces;
@@ -17,6 +19,10 @@ public sealed class UnitOfWork : IUnitOfWork
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
     }
+
+    public bool HasActiveTransaction => _context.Database.CurrentTransaction is not null;
+
+    public bool HasSerializableTransaction => _context.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel == IsolationLevel.Serializable;
 
     public IRepository<TEntity> GetRepository<TEntity>() where TEntity : class
     {
@@ -43,7 +49,23 @@ public sealed class UnitOfWork : IUnitOfWork
         return _context.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
+    public void DiscardChanges()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _context.ChangeTracker.Clear();
+        _context.InvalidateAuditOriginalValues();
+    }
+
+    public Task<TResult> ExecuteWithStrategyAsync<TResult>(Func<Task<TResult>> action)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _context.Database.CreateExecutionStrategy().ExecuteAsync(action);
+    }
+
+    public Task BeginTransactionAsync(CancellationToken cancellationToken = default) =>
+        BeginTransactionAsync(IsolationLevel.Unspecified, cancellationToken);
+
+    public async Task BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_transaction is not null || _context.Database.CurrentTransaction is not null)
@@ -51,7 +73,13 @@ public sealed class UnitOfWork : IUnitOfWork
             throw new InvalidOperationException("A transaction is already active.");
         }
 
-        _transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        _transaction = await _context.Database.BeginTransactionAsync(isolationLevel, cancellationToken);
+    }
+
+    public async Task<IUnitOfWorkTransaction> BeginTransactionScopeAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
+    {
+        await BeginTransactionAsync(isolationLevel, cancellationToken);
+        return new TransactionScope(this, _transaction!);
     }
 
     public Task CommitTransactionAsync(CancellationToken cancellationToken = default)
@@ -134,5 +162,50 @@ public sealed class UnitOfWork : IUnitOfWork
         }
 
         await transaction.DisposeAsync();
+    }
+
+    private sealed class TransactionScope : IUnitOfWorkTransaction
+    {
+        private readonly UnitOfWork _owner;
+        private readonly IDbContextTransaction _transaction;
+        private bool _completed;
+
+        public TransactionScope(UnitOfWork owner, IDbContextTransaction transaction)
+        {
+            _owner = owner;
+            _transaction = transaction;
+        }
+
+        public async Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            if (_completed || !ReferenceEquals(_owner._transaction, _transaction))
+            {
+                throw new InvalidOperationException("The transaction scope is no longer active.");
+            }
+
+            await _owner.CommitTransactionAsync(cancellationToken);
+            _completed = true;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_completed)
+            {
+                return;
+            }
+
+            _completed = true;
+            try
+            {
+                if (ReferenceEquals(_owner._transaction, _transaction))
+                {
+                    await _owner.RollbackTransactionAsync();
+                }
+            }
+            finally
+            {
+                _owner.DiscardChanges();
+            }
+        }
     }
 }

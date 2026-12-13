@@ -15,15 +15,21 @@ public interface IRepository<TEntity> where TEntity : class
 
     TEntity Update(TEntity entity);
 
+    Task<TEntity> UpdateAsync(TEntity entity, CancellationToken cancellationToken = default);
+
     Task<TEntity?> UpdateAsync(object id, Action<TEntity> update, CancellationToken cancellationToken = default);
 
     Task<TEntity?> UpdateAsync(object?[] keyValues, Action<TEntity> update, CancellationToken cancellationToken = default);
 
     void UpdateRange(IEnumerable<TEntity> entities);
 
+    Task UpdateRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default);
+
     Task<int> UpdateRangeAsync(Expression<Func<TEntity, bool>> predicate, Action<TEntity> update, CancellationToken cancellationToken = default);
 
     bool Delete(TEntity entity);
+
+    Task<bool> DeleteAsync(TEntity entity, CancellationToken cancellationToken = default);
 
     bool Delete(Expression<Func<TEntity, bool>> predicate);
 
@@ -38,6 +44,8 @@ public interface IRepository<TEntity> where TEntity : class
     Task<bool> DeleteByIdAsync(object?[] keyValues, CancellationToken cancellationToken = default);
 
     void DeleteRange(IEnumerable<TEntity> entities);
+
+    Task DeleteRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default);
 
     int DeleteRange(Expression<Func<TEntity, bool>> predicate);
 
@@ -90,6 +98,8 @@ public interface IRepository<TEntity> where TEntity : class
     Task<int> SumAsync(Expression<Func<TEntity, int>> selector, Expression<Func<TEntity, bool>>? predicate = null, CancellationToken cancellationToken = default);
 
     Task<long> SumAsync(Expression<Func<TEntity, long>> selector, Expression<Func<TEntity, bool>>? predicate = null, CancellationToken cancellationToken = default);
+
+    Task<List<TResult>> SelectAsync<TResult>(Expression<Func<TEntity, TResult>> selector, CancellationToken cancellationToken = default);
 
     Task<List<TResult>> SelectAsync<TResult>(Expression<Func<TEntity, bool>> predicate, Expression<Func<TEntity, TResult>> selector, CancellationToken cancellationToken = default);
 }
