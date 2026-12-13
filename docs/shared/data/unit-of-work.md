@@ -11,6 +11,6 @@
 | `BeginTransactionAsync()`, `CommitTransactionAsync()` and `RollbackTransactionAsync()` | Control the explicit transaction lifecycle. [Transaction behaviour](transactions.md) |
 | `Dispose()` and `DisposeAsync()` | Release the owned transaction and repository cache. The dependency injection scope owns the context lifetime. |
 
-Repositories and the unit share the context's single-operation execution model. Operations on the same unit execute sequentially. Once disposed, the unit rejects further operations.
+Synchronous repository writes stage changes for a Unit of Work save. Asynchronous repository writes save all changes tracked by the shared context. A save inside an explicit transaction leaves that transaction active until the unit commits or rolls it back. Repositories and the unit share the context's single-operation execution model. Operations on the same unit execute sequentially. Once disposed, the unit rejects further operations.
 
 Application modules retain their existing contract boundaries. The infrastructure interfaces in `Nexora.Data` serve consumers that already reference the persistence layer. Shared application contracts belong in a provider-independent abstraction if both modules need them.

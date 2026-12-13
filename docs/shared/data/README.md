@@ -33,7 +33,7 @@ The database context delegates tracking and transactional auditing. [Tracking](t
 
 ## Repository and Unit of Work
 
-`Repository<TEntity>` stages mutations and provides reusable queries. `UnitOfWork` caches repositories and controls saves and explicit transactions. The service scope owns context disposal. [Repository](repository.md) · [Unit of Work](unit-of-work.md) · [Transactions](transactions.md)
+`Repository<TEntity>` provides reusable queries, synchronous staging and asynchronous persistence. `UnitOfWork` caches repositories and controls explicit saves and transactions. The service scope owns context disposal. [Repository](repository.md) · [Unit of Work](unit-of-work.md) · [Transactions](transactions.md)
 
 ## Tests
 

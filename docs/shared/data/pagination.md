@@ -13,11 +13,9 @@ Total counts and page counts use 64-bit integers. Empty results have zero total 
 
 ## Query composition and execution
 
-Application code composes a mapped EF Core entity query using `GetQueryable`, applies domain-specific filters and calls `query.GetPagedItems(request)`. The extension preserves tracking and includes from the source query. `SearchTerm` has no implicit mapping to entity properties.
+Application code filters an EF Core query and calls `GetPagedItems(request, stableKey, orderBy)` from `Nexora.Data.Pagination`. The query can return entities or projected DTOs. The caller supplies a unique stable key and may supply a strongly typed sort. The stable key provides the default order or breaks ties in the supplied sort. Applications validate requested sort names and compose search filters before calling the extension.
 
-A non-blank `OrderBy` value must match a caller-approved sort key. A mapped primary key breaks ties in an approved sort or an existing query order, and provides the default order for an unordered query. The extension supports composed entity queries with filters and includes. Keyless queries and DTO projections are outside that contract.
-
-The extension counts the filtered matches, then applies sorting, `Skip` and `Take` before materialising the page. Both queries receive the caller's cancellation token. Both repository overloads delegate to the extension and preserve their return types.
+The implementation validates the offset, counts the filtered matches and retrieves the ordered page using `Skip` and `Take`. Both SQL queries receive the caller's cancellation token. Repository overloads preserve their return types, use mapped primary-key fields for stable ordering and share the same page-reading implementation.
 
 Count and page retrieval are separate statements. Consistency between them depends on transaction isolation when writes occur concurrently.
 
@@ -34,7 +32,7 @@ sequenceDiagram
     participant Caller as Application
     participant Paging as Pagination extension
     participant DB as Relational provider
-    Caller->>Paging: Pass filtered query and request parameters
+    Caller->>Paging: Pass filtered query, request and stable key
     Paging->>DB: Count matching rows
     DB-->>Paging: Total count
     Paging->>DB: Retrieve ordered page window
@@ -44,7 +42,9 @@ sequenceDiagram
 
 ## Response mapping
 
-The response mapping contract copies `PagedList<TEntity>.MetaData` and maps the page items to DTOs in `PagedResponse<TDto>.Items`, preserving their order. In the reference application this is an AutoMapper collection conversion. Nexora currently supplies the response model and verifies the contract with explicit projection. AutoMapper profiles and API response integration are not implemented.
+AutoMapper maps the page items into `PagedResponse<TDto>.Items` and copies the metadata without changing item order.
+
+Offset pagination supports numbered pages and total counts. The existing role cursor endpoint uses a protected continuation token and a keyset comparison. It retains its separate request and response contracts. Menu listings and paged menu claims use offset pagination.
 
 Illustrative `PagedResponse<T>` JSON using camel-case property names.
 

@@ -12,7 +12,7 @@ Business IDs and their foreign keys use `varchar(36)`. Status IDs use `bigint`.
 | --- | --- | --- |
 | `Plan`, `Plans` | Offer with required `Code` (`varchar(128)`), `Name` (`nvarchar(200)`) and optional `Description` (`nvarchar(1000)`). | PK `Id`, unique `Code`. |
 | `Feature`, `Features` | Entitlement catalogue with the same code, name and description types as plans. | PK `Id`, unique `Code`. |
-| `PlanEntitlement`, `PlanEntitlements` | Feature availability (`Enabled`, `bit`) and optional numeric `Limit` (`bigint`, null for an unbounded or non-numeric entitlement). | Composite PK `(PlanId, FeatureId)`. Required FKs to plan and feature. `CK_PlanEntitlements_Limit` requires a nonnegative limit when present. |
+| `PlanEntitlement`, `PlanEntitlements` | Feature availability (`Enabled`, `bit`) and optional numeric `Limit` (`bigint`, null for an unbounded or non-numeric entitlement). | Primary key `Id` (`varchar(36)`). A unique index covers `(PlanId, FeatureId)`. Required FKs to plan and feature. `CK_PlanEntitlements_Limit` requires a nonnegative limit when present. |
 | `SubscriptionStatus`, `SubscriptionStatuses` | Status lookup with `Name` (`nvarchar(50)`). Seeds Trial, Active, PastDue, Cancelled and Expired. | PK `Id`, unique `Name`. |
 | `Subscription`, `Subscriptions` | Organisation's plan and state for a period. `IsCurrent` (`bit`), `StartsAt` and optional `EndsAt` (`datetimeoffset`). | PK `Id`. Required FKs `OrganisationId`, `PlanId` and `SubscriptionStatusId`. Unique filtered index on `OrganisationId` where `IsCurrent = 1`. `CK_Subscriptions_Period` requires the end to follow the start when present. |
 | `SubscriptionChange`, `SubscriptionChanges` | Plan and status transition with `EffectiveAt` (`datetimeoffset`) and optional `Reason` (`nvarchar(500)`). | PK `Id`, index on `(SubscriptionId, EffectiveAt)`. Required FKs `SubscriptionId`, `NewPlanId` and `NewStatusId`, optional `PreviousPlanId` and `PreviousStatusId`. |
@@ -37,8 +37,9 @@ erDiagram
         varchar(128) Code UK
     }
     PlanEntitlements {
-        varchar(36) PlanId PK,FK
-        varchar(36) FeatureId PK,FK
+        varchar(36) Id PK
+        varchar(36) PlanId FK "Part of unique plan and feature pair"
+        varchar(36) FeatureId FK "Part of unique plan and feature pair"
     }
     SubscriptionStatuses {
         bigint Id PK

@@ -126,6 +126,16 @@ Permission checks and subscription entitlements are separate application concern
 
 ## Menus
 
+Organisation registration designates the registrant as the first member with the seeded Owner role. The registration workflow resolves `OWNER` in the `ORGANISATION` role type by seed code and stores the resolved role ID in the membership. The registration request carries no Owner ID or code. User creation, organisation creation and the Owner membership are one transaction. Registration and provisioning are not implemented.
+
+An Owner can invite an email address to the organisation. An invitation records the organisation, optional Organisation role, token hash, expiry and acceptance time. The recipient follows a link and signs in or registers before acceptance. Acceptance uses the selected Organisation role when present. Otherwise, it resolves the seeded Member role by code and uses its database ID. The workflow creates the membership and marks the invitation accepted in one transaction, including account creation when part of the same workflow. Invitation sending, account registration and acceptance are not implemented.
+
+
+The paginated role listing accepts a numeric `RoleTypeId` filter. Organisation administration callers use the ID of the Organisation role type when listing selectable roles and enforce the same scope on assignment using the selected role ID. API policies and calling services enforce access to those workflows.
+
+Organisation permission grants must reference an Organisation permission and a membership in the organisation being administered. Role claims carry permission codes rather than a foreign key to the permission catalogue. Claim assignment must resolve those codes against the catalogue and require the role, permission and any selected menu to share the Organisation scope. The existing foreign keys identify the referenced records. Organisation permission assignment and scope enforcement are not implemented in the administration workflow.
+
+
 Menus are classified as Platform or Organisation. `MenuClaim` links menu items to catalogue permissions, and `OrderId` orders siblings. Menu visibility uses effective permissions in the relevant scope. Endpoints require separate authorisation.
 
 ## Subscription Plans and Entitlements

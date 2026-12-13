@@ -256,11 +256,21 @@ flowchart TB
     DATA --> MODELS
 ```
 
-`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services and `AddApplicationCaching` to register the [cache infrastructure](caching.md). Shared services use DTOs in `Nexora.Models`. `RoleClaimService` uses the scoped `IServiceFactory` to resolve the Identity managers, repository access through Unit of Work, and the shared context from the same API scope. Other services continue to use their existing dependencies. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`. [Identity role and claim management](../database/identity.md#role-and-claim-management)
+`Nexora.Api` is the composition root for application services and persistence registrations. It calls `AddSharedServices` to register reusable services and `AddApplicationCaching` to register the [cache infrastructure](caching.md). Shared services use DTOs in `Nexora.Models`. `RoleClaimService` resolves Identity managers and Unit of Work through the scoped `IServiceFactory`. The role and claims controllers expose role management, membership changes and claim operations. The API reads named operations from its v1 OpenAPI document. The `MenuService` registration establishes the service boundary for menu management. Nexora.Data owns the shared context and transaction infrastructure. Other services continue to use their existing dependencies. Module-specific business logic belongs to the module application projects, and persistence remains in `Nexora.Data`. [Identity role and claim management](../database/identity.md#role-and-claim-management)
 
 QRManager uses SubscriptionManagement contracts to evaluate permissions and feature entitlements. SubscriptionManagement remains independent of QR code generation.
 
 The diagram reflects the project references in the solution. `Nexora.Data` is the persistence boundary for contracts owned by both modules.
+
+### Role claim model
+
+Platform roles use Identity user-role assignments. Organisation roles use memberships scoped to one organisation. Organisation invitations store an optional selected role and a token hash. Registration resolves the seeded Owner and invitation acceptance resolves the seeded Member when no role was selected. [Organisation access and invitations](../subscriptionManagement/architecture.md)
+
+`ApplicationRoleClaim` represents a permission assigned to an `ApplicationRole`. It inherits `Id`, `RoleId`, `ClaimType` and `ClaimValue` from ASP.NET Core Identity. The owning role is required. An optional `MenuId` associates the grant with a menu and supports grouping by menu. The claim value can represent the stable identifier of a supported API endpoint permission.
+
+Role claims are inherited through a role. Direct user claims are attached to a user. A user blacklist entry records a global or menu-scoped exclusion from that user's permissions.
+
+The entity implements `ITracker` with `Active`, `CreatedBy`, `UpdatedBy`, `CreatedAt` and `UpdatedAt`. NexoraDbContext applies timestamps and available actor metadata during persistence. The existing audit pipeline recognises the entity through `IAuditable`. [Role claim columns and constraints](../database/identity.md#role-claim-columns-and-constraints)
 
 ## 6. Application Request Flow
 
@@ -390,7 +400,9 @@ Public QR redirects do not require authentication. Redirect resolution validates
 
 Tenant isolation is enforced through application-level ownership checks and tenant-aware persistence operations.
 
-Platform and organisation menus share the permission catalogue. Menu queries resolve visibility from effective permissions in the selected scope. Endpoints require separate authorisation checks.
+`GetRouteNames()` reads operation IDs from the configured OpenAPI document. Route-name retrieval is read-only. The permission catalogue is stored independently in `Permissions`, and startup does not import endpoint names into it.
+
+Organisation role permissions are scoped by organisation and role. Direct member permissions remain scoped by membership. Role claim retrieval groups assigned claims by matching active menu associations within the selected role type and organisation scope.
 
 ## 10. Testing Architecture
 

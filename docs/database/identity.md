@@ -12,7 +12,7 @@ SubscriptionManagement owns accounts, role assignments, claims, profiles, addres
 | `ApplicationRole`, `AspNetRoles` | Role with required stable `Code` (`varchar(64)`), Identity `Name` and `NormalizedName` (`nvarchar(256)`), and required `Description` (`nvarchar(500)`). | PK `Id` (`varchar(36)`, generated in C#). Required `RoleTypeId` FK (`bigint`), restrict delete. Code is globally unique and case-insensitive. Identity retains `RoleNameIndex` and the concurrency token. |
 | `ApplicationUserRole`, `AspNetUserRoles` | Global platform role assignment. | Composite PK `(UserId, RoleId)` (`varchar(36)` each). Both columns are required FKs to the user and role respectively, with cascading deletes. |
 | `ApplicationUserClaim`, `AspNetUserClaims` | Direct platform claim. Required `ClaimType` (`nvarchar(256)`) and `ClaimValue` (`nvarchar(2048)`). | PK `Id` (`int`). Required FK `UserId` (`varchar(36)`), cascade delete. |
-| `ApplicationRoleClaim`, `AspNetRoleClaims` | Claim attached to a platform or organisation role. Required `ClaimType` (`nvarchar(256)`) and `ClaimValue` (`nvarchar(2048)`). | PK `Id` (`int`). Required FK `RoleId` (`varchar(36)`), cascade delete. |
+| `ApplicationRoleClaim`, `AspNetRoleClaims` | Permission claim owned by a platform or organisation role. | Required role FK and optional menu FK. See [role claim columns and constraints](#role-claim-columns-and-constraints). |
 | `UserType`, `UserTypes` | Account classification. Required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`). | PK `Id` (`bigint`). Separate unique indexes on `Code` and `Name`. |
 | `RoleType`, `RoleTypes` | Role and permission scope. Required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`). | PK `Id` (`bigint`). Separate unique indexes on `Code` and `Name`. |
 | `Gender`, `Genders` | Optional account classification with required `Code` (`varchar(64)`) and `Name` (`nvarchar(50)`), optional `Description` (`nvarchar(500)`) and shared tracking columns. | Database-generated PK `Id` (`bigint`). Code is unique and case-insensitive. |
@@ -32,6 +32,33 @@ Seed definitions classify `SUPER_ADMIN`, `SUPPORT` and `CUSTOMER` as platform ro
 User type describes the account category independently of role assignments. The profile foreign keys allow one of each profile per user. Profile creation validates the user type and maintains mutually exclusive profile categories. The account owns the optional gender reference for either profile type. The foundation seeder supplies `MALE` and `FEMALE`; accounts can omit the reference.
 
 Refresh tokens store only digests. Token rotation consumes an eligible token and links its replacement atomically. A reused rotated token can identify the family to revoke through `TokenFamilyId`. Family revocation and cleanup are service responsibilities.
+
+## Role and claim management
+
+A role claim grants a permission to a role. A direct user claim grants a permission to an individual account. A user-specific blacklist entry records an exclusion for an individual account, globally or for a specific menu. The authorisation design applies exclusions to the union of inherited and direct grants.
+
+`MenuClaims` associates claim values and role types with menus. `ApplicationRoleClaim.MenuId` associates a stored role grant with a menu. A null value leaves the grant unscoped. Role claims can represent supported API endpoint permissions by storing their stable codes in `ClaimValue`. Endpoint code matching and menu grouping are application responsibilities.
+
+`RoleClaimService` supports single and bulk role creation. See [role creation](../shared/application-responses.md#role-creation) for request validation and transaction behaviour. Claim management and effective-permission evaluation are **Not implemented**.
+
+### Role claim columns and constraints
+
+| Column | SQL Server type | Nullable | Purpose |
+| --- | --- | --- | --- |
+| `Id` | `int` | No | Identity-inherited, database-generated primary key |
+| `RoleId` | `varchar(36)` | No | Identity-inherited FK to `AspNetRoles.Id` |
+| `ClaimType` | `nvarchar(256)` | No | Identity-inherited claim category |
+| `ClaimValue` | `nvarchar(2048)` | No | Identity-inherited claim value, such as a permission code |
+| `MenuId` | `varchar(36)` | Yes | FK to `Menus.Id` |
+| `Active` | `bit` | No | Indicates whether the claim is active |
+| `CreatedBy` | `varchar(36)` | Yes | Creator identifier |
+| `UpdatedBy` | `varchar(36)` | Yes | Last modifier identifier |
+| `CreatedAt` | `datetime2` | No | Creation time in UTC |
+| `UpdatedAt` | `datetime2` | No | Last modification time in UTC |
+
+Deleting the owning role cascades to its claims. The optional menu FK restricts deletion while claims reference the menu. `IX_AspNetRoleClaims_RoleId_MenuId` and `IX_AspNetRoleClaims_MenuId` are nonunique. The primary key is the only uniqueness constraint on this table. The schema does not enforce uniqueness of role, menu and claim values or link `ClaimValue` to a catalogue row.
+
+`ITracker` defines the five tracking properties. The context save pipeline applies UTC timestamps and available actor metadata. `Active` is set by the writer. `IAuditable` marks role claims for the existing audit save coordinator.
 
 ## Entity relationship diagram
 
@@ -56,6 +83,7 @@ erDiagram
     AspNetUserRoles {
         varchar(36) UserId PK, FK
         varchar(36) RoleId PK, FK
+        bit Active
     }
     AspNetUserTokens {
         varchar(36) UserId PK, FK
@@ -106,10 +134,33 @@ erDiagram
     AspNetUserClaims {
         int Id PK
         varchar(36) UserId FK
+        varchar(36) MenuId FK
     }
     AspNetRoleClaims {
         int Id PK
         varchar(36) RoleId FK
+        varchar(36) MenuId FK "nullable"
+    }
+    UserClaimBlacklist {
+        varchar(36) Id PK
+        varchar(36) UserId FK
+        varchar(128) Claim
+        varchar(36) MenuId FK
+        bit Active
+        varchar(36) OrganisationId FK "Optional"
+    }
+    Menus {
+        varchar(36) Id PK
+    }
+    MenuClaims {
+        varchar(36) MenuId FK
+        bigint RoleTypeId FK
+        varchar(128) ClaimValue
+    }
+    Permissions {
+        varchar(36) Id PK
+        bigint RoleTypeId FK
+        varchar(128) Code UK
     }
     Customers {
         varchar(36) Id PK
@@ -126,10 +177,18 @@ erDiagram
     UserTypes ||..o{ AspNetUsers : classifies
     Genders o|..o{ AspNetUsers : classifies
     RoleTypes ||..o{ AspNetRoles : classifies
+    RoleTypes ||..o{ Permissions : scopes
     AspNetUsers ||--o{ AspNetUserRoles : has
     AspNetRoles ||--o{ AspNetUserRoles : assigned
     AspNetUsers ||..o{ AspNetUserClaims : has
-    AspNetRoles ||..o{ AspNetRoleClaims : has
+    Menus o|..o{ AspNetUserClaims : scopes
+    AspNetUsers ||..o{ UserClaimBlacklist : owns
+    Menus o|..o{ UserClaimBlacklist : scopes
+    Organisations o|..o{ UserClaimBlacklist : scopes
+    Menus ||..o{ MenuClaims : contains
+    RoleTypes ||..o{ MenuClaims : classifies
+    AspNetRoles ||..o{ AspNetRoleClaims : owns
+    Menus o|..o{ AspNetRoleClaims : scopes
     AspNetUsers ||..o{ AspNetUserLogins : has
     AspNetUsers ||--o{ AspNetUserTokens : has
     AspNetUsers ||..o| Customers : has
@@ -141,38 +200,29 @@ erDiagram
 
 ## Flowchart
 
-Refresh-token rotation and reuse detection.
-
 ```mermaid
 flowchart TD
-    Start[Resolve token by digest] --> State{Token state}
-    State -->|Eligible| Rotate[Revoke current token and link replacement atomically]
-    State -->|Rotated token reused| Revoke[Revoke token family]
-    State -->|Invalid or expired| Reject[Reject refresh]
-    Revoke --> Reject
-    Rotate --> Result[Return replacement]
+    Start["Track role claim change"] --> Metadata["Apply ITracker metadata"]
+    Metadata --> Save["Persist role claim"]
+    Save --> Audit["Persist audit record"]
+    Audit --> Commit["Complete transaction"]
 ```
 
 ## Sequence diagram
 
-Refresh-token rotation and reuse detection.
-
 ```mermaid
 sequenceDiagram
-    actor Client
-    participant Identity as Identity service
-    participant DB as SQL Server
-    Client->>Identity: Request token refresh
-    Identity->>DB: Read token and family by digest
-    alt Eligible token
-        Identity->>DB: Conditionally revoke and link replacement in one transaction
-        Identity-->>Client: Return replacement
-    else Rotated token reused
-        Identity->>DB: Revoke token family
-        Identity-->>Client: Reject refresh
-    else Invalid or expired token
-        Identity-->>Client: Reject refresh
-    end
+    participant Caller
+    participant Context as NexoraDbContext
+    participant Audit as AuditSaveCoordinator
+    participant SQL as SQL Server
+    Caller->>Context: Save tracked ApplicationRoleClaim
+    Context->>Context: Apply tracking metadata
+    Context->>Audit: Coordinate audited persistence
+    Audit->>SQL: Persist role claim and obtain key
+    Audit->>SQL: Persist audit record
+    Audit-->>Context: Return save result
+    Context-->>Caller: Return affected entries
 ```
 
 ## Implementation status
@@ -180,7 +230,8 @@ sequenceDiagram
 | Component | Status |
 | --- | --- |
 | Entity definitions and Fluent API mappings | Implemented |
-| Execution flow | Design specified |
+| Role, assignment and permission-claim service | Not implemented |
+| Token execution flow | Design specified |
 | Profile creation, authorisation and token rotation | Not implemented |
 
 Schema deployment status is recorded in the [database index](README.md#implementation-status).
