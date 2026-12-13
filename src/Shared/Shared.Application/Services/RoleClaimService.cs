@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
 using Nexora.Caching.Interfaces;
-using Nexora.Data.Extensions;
+using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Configurations;
 using Nexora.Models.Constants;
@@ -1322,7 +1322,13 @@ public class RoleClaimService : IRoleClaimService
     public async Task<Result<PagedResponse<RoleResponse>>> GetRoles(GetRoleRequest request)
     {
         IQueryable<RoleResponse> responseQuery = QueryRoles(request.Active, request.RoleTypeId, request.SearchTerm);
-        PagedList<RoleResponse> page = await responseQuery.GetPagedItems(request);
+        Func<IQueryable<RoleResponse>, IOrderedQueryable<RoleResponse>> orderBy = request.OrderBy?.Trim().ToUpperInvariant() switch
+        {
+            null or "" or "NAME" => x => x.OrderBy(role => role.Name),
+            "CODE" => x => x.OrderBy(role => role.Code),
+            _ => throw new ArgumentException("Role sorting supports name and code.", nameof(request))
+        };
+        PagedList<RoleResponse> page = await responseQuery.GetPagedItems(request, x => x.Id, orderBy);
         return Result<PagedResponse<RoleResponse>>.Success(_mapper.Map<PagedResponse<RoleResponse>>(page));
     }
 

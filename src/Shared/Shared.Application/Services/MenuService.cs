@@ -2,7 +2,7 @@ using AutoMapper;
 using Microsoft.Extensions.Logging;
 using System.Data;
 using Microsoft.EntityFrameworkCore;
-using Nexora.Data.Extensions;
+using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Dtos.Requests;
 using Nexora.Models.Dtos.Responses;
@@ -332,8 +332,11 @@ public sealed class MenuService : IMenuService
             menuClaims = menuClaims.Where(x => x.ClaimValue.ToLower().Contains(searchTerm));
         }
 
-        Dictionary<string, Func<IQueryable<MenuClaim>, IOrderedQueryable<MenuClaim>>> sorts = new(StringComparer.OrdinalIgnoreCase) { [nameof(MenuClaim.ClaimValue)] = x => x.OrderBy(c => c.ClaimValue) };
-        PagedList<MenuClaim> pagedItems = await menuClaims.GetPagedItems(request, sorts, x => x.Id, defaultSort: nameof(MenuClaim.ClaimValue));
+        if (!string.IsNullOrWhiteSpace(request.OrderBy) && !string.Equals(request.OrderBy.Trim(), nameof(MenuClaim.ClaimValue), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Menu claim sorting supports claim value.", nameof(request));
+        }
+        PagedList<MenuClaim> pagedItems = await menuClaims.GetPagedItems(request, x => x.Id, x => x.OrderBy(c => c.ClaimValue));
 
         PagedResponse<MenuClaimResponse> response = _mapper.Map<PagedResponse<MenuClaimResponse>>(pagedItems);
 
@@ -406,8 +409,11 @@ public sealed class MenuService : IMenuService
                 : x.MenuClaims.LongCount()
         });
 
-        Dictionary<string, Func<IQueryable<MenuResponse>, IOrderedQueryable<MenuResponse>>> sorts = new(StringComparer.OrdinalIgnoreCase) { [nameof(MenuResponse.Name)] = x => x.OrderBy(m => m.Name) };
-        PagedList<MenuResponse> pagedMenus = await menuResponses.GetPagedItems(request, sorts, x => x.Id, defaultSort: nameof(MenuResponse.Name));
+        if (!string.IsNullOrWhiteSpace(request.OrderBy) && !string.Equals(request.OrderBy.Trim(), nameof(MenuResponse.Name), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Menu sorting supports name.", nameof(request));
+        }
+        PagedList<MenuResponse> pagedMenus = await menuResponses.GetPagedItems(request, x => x.Id, x => x.OrderBy(m => m.Name));
 
         PagedResponse<MenuResponse> response = _mapper.Map<PagedResponse<MenuResponse>>(pagedMenus);
 
@@ -464,8 +470,11 @@ public sealed class MenuService : IMenuService
                     .ToList()
             });
 
-        Dictionary<string, Func<IQueryable<MenuResponse>, IOrderedQueryable<MenuResponse>>> sorts = new(StringComparer.OrdinalIgnoreCase) { [nameof(MenuResponse.Name)] = x => x.OrderBy(m => m.Name) };
-        PagedList<MenuResponse> pagedMenus = await menuResponses.GetPagedItems(request, sorts, x => x.Id, defaultSort: nameof(MenuResponse.Name));
+        if (!string.IsNullOrWhiteSpace(request.OrderBy) && !string.Equals(request.OrderBy.Trim(), nameof(MenuResponse.Name), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Menu sorting supports name.", nameof(request));
+        }
+        PagedList<MenuResponse> pagedMenus = await menuResponses.GetPagedItems(request, x => x.Id, x => x.OrderBy(m => m.Name));
 
         PagedResponse<MenuResponse> response = _mapper.Map<PagedResponse<MenuResponse>>(pagedMenus);
 

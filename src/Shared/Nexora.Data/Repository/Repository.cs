@@ -1,8 +1,9 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Nexora.Data.Context;
-using Nexora.Data.Extensions;
+using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Pagination;
 
@@ -221,13 +222,24 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
 
     public async Task<(IReadOnlyList<TEntity> Items, long TotalCount)> GetPagedItemsAsync(int pageNumber, int pageSize, Expression<Func<TEntity, bool>>? predicate = null, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, Func<IQueryable<TEntity>, IQueryable<TEntity>>? include = null, bool tracking = false, CancellationToken cancellationToken = default)
     {
-        PagedList<TEntity> page = await GetQueryable(predicate, include: include, tracking: tracking)
-            .GetPagedItems(pageNumber, pageSize, orderBy, cancellationToken);
+        IQueryable<TEntity> query = GetQueryable(predicate, include: include, tracking: tracking);
+        PagedList<TEntity> page = await PaginationExtensions.ReadPageAsync(query, OrderByPrimaryKey(query, orderBy), pageNumber, pageSize, cancellationToken);
         return (page, page.MetaData.TotalCount);
     }
 
     public Task<PagedList<TEntity>> GetPagedItemsAsync(RequestParameters parameters, Expression<Func<TEntity, bool>>? predicate = null, IReadOnlyDictionary<string, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>>? approvedSorts = null, Func<IQueryable<TEntity>, IQueryable<TEntity>>? include = null, bool tracking = false, CancellationToken cancellationToken = default)
-        => GetQueryable(predicate, include: include, tracking: tracking).GetPagedItems(parameters, approvedSorts, cancellationToken);
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null;
+        if (!string.IsNullOrWhiteSpace(parameters.OrderBy)
+            && (approvedSorts is null || !approvedSorts.TryGetValue(parameters.OrderBy.Trim(), out orderBy) || orderBy is null))
+        {
+            throw new ArgumentException("OrderBy must identify an approved sort.", nameof(parameters));
+        }
+
+        IQueryable<TEntity> query = GetQueryable(predicate, include: include, tracking: tracking);
+        return PaginationExtensions.ReadPageAsync(query, OrderByPrimaryKey(query, orderBy), parameters.PageNumber, parameters.PageSize, cancellationToken);
+    }
 
     public bool Any(Expression<Func<TEntity, bool>>? predicate = null) => Filter(predicate).Any();
 
@@ -271,13 +283,20 @@ public sealed class Repository<TEntity> : IRepository<TEntity> where TEntity : c
     private IQueryable<TEntity> Filter(Expression<Func<TEntity, bool>>? predicate) =>
         predicate is null ? _entities : _entities.Where(predicate);
 
-    private static IQueryable<TEntity> ApplyOrdering(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy, bool stabilise)
+    private IQueryable<TEntity> ApplyOrdering(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy, bool stabilise) =>
+        stabilise ? OrderByPrimaryKey(query, orderBy) : orderBy is null ? query : orderBy(query);
+
+    private IOrderedQueryable<TEntity> OrderByPrimaryKey(IQueryable<TEntity> query, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy)
     {
-        if (orderBy is not null)
+        IKey primaryKey = _context.Model.FindEntityType(typeof(TEntity))?.FindPrimaryKey()
+            ?? throw new InvalidOperationException($"Stable ordering requires a primary key for {typeof(TEntity).Name}.");
+        IOrderedQueryable<TEntity>? ordered = orderBy?.Invoke(query);
+        foreach (IProperty property in primaryKey.Properties)
         {
-            query = orderBy(query);
+            string key = property.Name;
+            ordered = ordered is null ? query.OrderBy(x => EF.Property<object>(x, key)) : ordered.ThenBy(x => EF.Property<object>(x, key));
         }
 
-        return stabilise ? query.ApplyStableOrdering() : query;
+        return ordered!;
     }
 }
