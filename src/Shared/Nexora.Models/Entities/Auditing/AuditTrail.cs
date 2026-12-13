@@ -18,7 +18,6 @@ public class AuditTrail
     public string? UserAgent { get; set; }
     public string? CorrelationId { get; set; }
     public DateTime CreatedAt { get; set; }
-
     public virtual AuditOutcome Outcome { get; set; } = null!;
     public virtual AuditLocation? Location { get; set; }
 }

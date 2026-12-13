@@ -4,6 +4,9 @@ namespace Nexora.Models.Entities.SubscriptionManagement;
 
 public class OrganisationUserPermission : ITracker, IAuditable
 {
+    // Assigns an individual permission to an organisation member
+
+    public string Id { get; set; } = Guid.NewGuid().ToString();
     public string OrganisationMembershipId { get; set; } = string.Empty;
     public string PermissionId { get; set; } = string.Empty;
     public bool Active { get; set; } = true;

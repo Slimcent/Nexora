@@ -466,6 +466,11 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
+                    b.Property<string>("MenuId")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
                     b.Property<string>("RoleId")
                         .IsRequired()
                         .HasMaxLength(36)
@@ -482,7 +487,9 @@ namespace Nexora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("RoleId");
+                    b.HasIndex("MenuId");
+
+                    b.HasIndex("RoleId", "MenuId");
 
                     b.ToTable("AspNetRoleClaims", (string)null);
                 });
@@ -630,6 +637,11 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
+                    b.Property<string>("MenuId")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -646,7 +658,9 @@ namespace Nexora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("MenuId");
+
+                    b.HasIndex("UserId", "MenuId");
 
                     b.ToTable("AspNetUserClaims", (string)null);
                 });
@@ -964,6 +978,78 @@ namespace Nexora.Data.Migrations
                     b.ToTable("Staff", (string)null);
                 });
 
+            modelBuilder.Entity("Nexora.Models.Entities.Identity.UserClaimBlacklist", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Claim")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(128)")
+                        .UseCollation("Latin1_General_100_CI_AS");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("MenuId")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("OrganisationId")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MenuId");
+
+                    b.HasIndex("UserId", "Claim")
+                        .IsUnique()
+                        .HasFilter("[OrganisationId] IS NULL AND [MenuId] IS NULL");
+
+                    b.HasIndex("OrganisationId", "UserId", "Claim")
+                        .IsUnique()
+                        .HasFilter("[OrganisationId] IS NOT NULL AND [MenuId] IS NULL");
+
+                    b.HasIndex("UserId", "Claim", "MenuId")
+                        .IsUnique()
+                        .HasFilter("[OrganisationId] IS NULL AND [MenuId] IS NOT NULL");
+
+                    b.HasIndex("OrganisationId", "UserId", "Claim", "MenuId")
+                        .IsUnique()
+                        .HasFilter("[OrganisationId] IS NOT NULL AND [MenuId] IS NOT NULL");
+
+                    b.ToTable("UserClaimBlacklist", (string)null);
+                });
+
             modelBuilder.Entity("Nexora.Models.Entities.Identity.UserType", b =>
                 {
                     b.Property<long>("Id")
@@ -1058,9 +1144,6 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
-                    b.Property<long>("RoleTypeId")
-                        .HasColumnType("bigint");
-
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -1076,9 +1159,7 @@ namespace Nexora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ParentMenuId");
-
-                    b.HasIndex("RoleTypeId", "ParentMenuId", "OrderId");
+                    b.HasIndex("ParentMenuId", "OrderId");
 
                     b.ToTable("Menus", null, t =>
                         {
@@ -1098,6 +1179,12 @@ namespace Nexora.Data.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(true);
 
+                    b.Property<string>("ClaimValue")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(128)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -1112,11 +1199,8 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
-                    b.Property<string>("PermissionId")
-                        .IsRequired()
-                        .HasMaxLength(36)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(36)");
+                    b.Property<long>("RoleTypeId")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
@@ -1128,9 +1212,9 @@ namespace Nexora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("PermissionId");
+                    b.HasIndex("RoleTypeId");
 
-                    b.HasIndex("MenuId", "PermissionId")
+                    b.HasIndex("MenuId", "RoleTypeId", "ClaimValue")
                         .IsUnique();
 
                     b.ToTable("MenuClaims", (string)null);
@@ -1813,6 +1897,72 @@ namespace Nexora.Data.Migrations
                     b.ToTable("Organisations", (string)null);
                 });
 
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationInvitation", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<DateTimeOffset?>("AcceptedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("OrganisationId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("RoleId")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<byte[]>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("binary(32)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("RoleId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("OrganisationId", "Email");
+
+                    b.ToTable("OrganisationInvitations", (string)null);
+                });
+
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationMembership", b =>
                 {
                     b.Property<string>("Id")
@@ -1821,6 +1971,7 @@ namespace Nexora.Data.Migrations
                         .HasColumnType("varchar(36)");
 
                     b.Property<bool>("Active")
+                        .IsConcurrencyToken()
                         .HasColumnType("bit");
 
                     b.Property<DateTime>("CreatedAt")
@@ -1838,6 +1989,7 @@ namespace Nexora.Data.Migrations
                         .HasColumnType("varchar(36)");
 
                     b.Property<string>("RoleId")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(36)
                         .IsUnicode(false)
@@ -1870,14 +2022,9 @@ namespace Nexora.Data.Migrations
                     b.ToTable("OrganisationMemberships", (string)null);
                 });
 
-            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserPermission", b =>
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRolePermission", b =>
                 {
-                    b.Property<string>("OrganisationMembershipId")
-                        .HasMaxLength(36)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(36)");
-
-                    b.Property<string>("PermissionId")
+                    b.Property<string>("Id")
                         .HasMaxLength(36)
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
@@ -1893,6 +2040,24 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
+                    b.Property<string>("OrganisationId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("PermissionId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("RoleId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -1901,9 +2066,62 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
-                    b.HasKey("OrganisationMembershipId", "PermissionId");
+                    b.HasKey("Id");
 
                     b.HasIndex("PermissionId");
+
+                    b.HasIndex("RoleId");
+
+                    b.HasIndex("OrganisationId", "RoleId", "PermissionId")
+                        .IsUnique();
+
+                    b.ToTable("OrganisationRolePermissions", (string)null);
+                });
+
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserPermission", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("OrganisationMembershipId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<string>("PermissionId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PermissionId");
+
+                    b.HasIndex("OrganisationMembershipId", "PermissionId")
+                        .IsUnique();
 
                     b.ToTable("OrganisationUserPermissions", (string)null);
                 });
@@ -1918,7 +2136,7 @@ namespace Nexora.Data.Migrations
                     b.Property<bool>("Active")
                         .HasColumnType("bit");
 
-                    b.Property<string>("Code")
+                    b.Property<string>("ClaimValue")
                         .IsRequired()
                         .HasMaxLength(128)
                         .IsUnicode(false)
@@ -1956,7 +2174,7 @@ namespace Nexora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
+                    b.HasIndex("ClaimValue")
                         .IsUnique();
 
                     b.HasIndex("RoleTypeId");
@@ -2017,12 +2235,7 @@ namespace Nexora.Data.Migrations
 
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.PlanEntitlement", b =>
                 {
-                    b.Property<string>("PlanId")
-                        .HasMaxLength(36)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(36)");
-
-                    b.Property<string>("FeatureId")
+                    b.Property<string>("Id")
                         .HasMaxLength(36)
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
@@ -2041,8 +2254,20 @@ namespace Nexora.Data.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("bit");
 
+                    b.Property<string>("FeatureId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
                     b.Property<long?>("Limit")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PlanId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
@@ -2052,9 +2277,12 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
-                    b.HasKey("PlanId", "FeatureId");
+                    b.HasKey("Id");
 
                     b.HasIndex("FeatureId");
+
+                    b.HasIndex("PlanId", "FeatureId")
+                        .IsUnique();
 
                     b.ToTable("PlanEntitlements", null, t =>
                         {
@@ -2321,11 +2549,18 @@ namespace Nexora.Data.Migrations
 
             modelBuilder.Entity("Nexora.Models.Entities.Identity.ApplicationRoleClaim", b =>
                 {
+                    b.HasOne("Nexora.Models.Entities.Menus.Menu", "Menu")
+                        .WithMany()
+                        .HasForeignKey("MenuId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Nexora.Models.Entities.Identity.ApplicationRole", "Role")
                         .WithMany("RoleClaims")
                         .HasForeignKey("RoleId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Menu");
 
                     b.Navigation("Role");
                 });
@@ -2350,11 +2585,18 @@ namespace Nexora.Data.Migrations
 
             modelBuilder.Entity("Nexora.Models.Entities.Identity.ApplicationUserClaim", b =>
                 {
+                    b.HasOne("Nexora.Models.Entities.Menus.Menu", "Menu")
+                        .WithMany()
+                        .HasForeignKey("MenuId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Nexora.Models.Entities.Identity.ApplicationUser", "User")
                         .WithMany("Claims")
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Menu");
 
                     b.Navigation("User");
                 });
@@ -2419,6 +2661,31 @@ namespace Nexora.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Nexora.Models.Entities.Identity.UserClaimBlacklist", b =>
+                {
+                    b.HasOne("Nexora.Models.Entities.Menus.Menu", "Menu")
+                        .WithMany()
+                        .HasForeignKey("MenuId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
+                        .WithMany()
+                        .HasForeignKey("OrganisationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Nexora.Models.Entities.Identity.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Menu");
+
+                    b.Navigation("Organisation");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Nexora.Models.Entities.Menus.Menu", b =>
                 {
                     b.HasOne("Nexora.Models.Entities.Menus.Menu", "ParentMenu")
@@ -2426,15 +2693,7 @@ namespace Nexora.Data.Migrations
                         .HasForeignKey("ParentMenuId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("Nexora.Models.Entities.Identity.RoleType", "RoleType")
-                        .WithMany()
-                        .HasForeignKey("RoleTypeId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
                     b.Navigation("ParentMenu");
-
-                    b.Navigation("RoleType");
                 });
 
             modelBuilder.Entity("Nexora.Models.Entities.Menus.MenuClaim", b =>
@@ -2445,15 +2704,15 @@ namespace Nexora.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Permission", "Permission")
+                    b.HasOne("Nexora.Models.Entities.Identity.RoleType", "RoleType")
                         .WithMany()
-                        .HasForeignKey("PermissionId")
+                        .HasForeignKey("RoleTypeId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("Menu");
 
-                    b.Navigation("Permission");
+                    b.Navigation("RoleType");
                 });
 
             modelBuilder.Entity("Nexora.Models.Entities.Payments.Invoice", b =>
@@ -2555,6 +2814,24 @@ namespace Nexora.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationInvitation", b =>
+                {
+                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
+                        .WithMany()
+                        .HasForeignKey("OrganisationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Nexora.Models.Entities.Identity.ApplicationRole", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Organisation");
+
+                    b.Navigation("Role");
+                });
+
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationMembership", b =>
                 {
                     b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
@@ -2580,6 +2857,33 @@ namespace Nexora.Data.Migrations
                     b.Navigation("Role");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRolePermission", b =>
+                {
+                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
+                        .WithMany()
+                        .HasForeignKey("OrganisationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Permission", "Permission")
+                        .WithMany()
+                        .HasForeignKey("PermissionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Nexora.Models.Entities.Identity.ApplicationRole", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Organisation");
+
+                    b.Navigation("Permission");
+
+                    b.Navigation("Role");
                 });
 
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserPermission", b =>

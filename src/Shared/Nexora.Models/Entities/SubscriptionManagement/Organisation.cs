@@ -4,6 +4,8 @@ namespace Nexora.Models.Entities.SubscriptionManagement;
 
 public class Organisation : ITracker, IAuditable
 {
+    //Represents a company registered on Nexora
+
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }

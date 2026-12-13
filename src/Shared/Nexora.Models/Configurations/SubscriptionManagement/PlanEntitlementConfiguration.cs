@@ -13,7 +13,9 @@ public class PlanEntitlementConfiguration : IEntityTypeConfiguration<PlanEntitle
         {
             table.HasCheckConstraint("CK_PlanEntitlements_Limit", "[Limit] IS NULL OR [Limit] >= 0");
         });
-        builder.HasKey(entitlement => new { entitlement.PlanId, entitlement.FeatureId });
+        builder.HasKey(entitlement => entitlement.Id);
+        builder.Property(entitlement => entitlement.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
+        builder.HasIndex(entitlement => new { entitlement.PlanId, entitlement.FeatureId }).IsUnique();
 
         builder.Property(entitlement => entitlement.PlanId).HasMaxLength(36).IsUnicode(false);
         builder.Property(entitlement => entitlement.FeatureId).HasMaxLength(36).IsUnicode(false);

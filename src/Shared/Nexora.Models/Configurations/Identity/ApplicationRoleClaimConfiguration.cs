@@ -20,6 +20,14 @@ public class ApplicationRoleClaimConfiguration : IEntityTypeConfiguration<Applic
             .IsRequired()
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.Property(claim => claim.MenuId).HasMaxLength(36).IsUnicode(false);
+        builder.HasIndex(claim => new { claim.RoleId, claim.MenuId });
+        builder.HasOne(claim => claim.Menu)
+            .WithMany()
+            .HasForeignKey(claim => claim.MenuId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+
         TrackerProperties.Configure(builder);
     }
 }

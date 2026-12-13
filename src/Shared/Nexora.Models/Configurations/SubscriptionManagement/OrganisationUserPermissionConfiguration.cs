@@ -10,7 +10,9 @@ public class OrganisationUserPermissionConfiguration : IEntityTypeConfiguration<
     public void Configure(EntityTypeBuilder<OrganisationUserPermission> builder)
     {
         builder.ToTable("OrganisationUserPermissions");
-        builder.HasKey(grant => new { grant.OrganisationMembershipId, grant.PermissionId });
+        builder.HasKey(grant => grant.Id);
+        builder.Property(grant => grant.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
+        builder.HasIndex(grant => new { grant.OrganisationMembershipId, grant.PermissionId }).IsUnique();
 
         builder.Property(grant => grant.OrganisationMembershipId).HasMaxLength(36).IsUnicode(false);
         builder.Property(grant => grant.PermissionId).HasMaxLength(36).IsUnicode(false);
