@@ -42,7 +42,7 @@ sequenceDiagram
 
 ## Response mapping
 
-AutoMapper maps the page items into `PagedResponse<TDto>.Items` and copies the metadata without changing item order.
+AutoMapper maps the page items into `PagedResponse<TDto>.Items` and copies the metadata without changing item order. Profiles reside in `Nexora.Models/Mappings`, including `MenuMappingProfile`, `RolesMappingProfile` and `PagedResponseProfile`. The shared registration calls `AddAutoMapper` once with `typeof(MenuMappingProfile).Assembly`. AutoMapper discovers all profiles and the generic pagination converter through assembly scanning. New profiles in the same assembly require no separate registration. Menu mappings populate claim counts and map `MenuClaim.ClaimValue` to `MenuClaimResponse.Name`.
 
 Offset pagination supports numbered pages and total counts. The existing role cursor endpoint uses a protected continuation token and a keyset comparison. It retains its separate request and response contracts. Menu listings and paged menu claims use offset pagination.
 

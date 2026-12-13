@@ -70,19 +70,49 @@ sequenceDiagram
 
 ## Controller request validation
 
-`AddNexoraApi` registers `ValidationFilter` globally for MVC controllers. The filter resolves the validator registered for each bound request DTO and runs it asynchronously with `HttpContext.RequestAborted`. Invalid arguments short-circuit action execution and return HTTP 400 `ValidationProblemDetails` directly. The filter uses `HttpContext.TraceIdentifier`. MVC handles malformed request bodies through its model-state validation.
+`AddNexoraApi` registers one scoped `ValidationFilter` globally through MVC's service filter registration. `AddSharedServices` scans `Nexora.Models` once for FluentValidation validators. For each non-null bound argument, the filter resolves the validator for its runtime type from the request scope and invokes it with `HttpContext.RequestAborted`. Arguments without a registered validator continue to the action.
 
-Role listings, role operations and bulk claim edits have DTO validators. Direct application-service calls bypass the HTTP filter. Single and bulk role creation, updates, status toggles and deletion are implemented in Shared.Application. Platform role assignment is implemented through `AddUserToRole` and `AddUsersToRole`. Claim retrieval is implemented in Shared.Application. Additive role claim updates are implemented in Shared.Application.
+The first invalid argument prevents action execution and produces HTTP 400 with `application/problem+json`. Messages are grouped by property and deduplicated within each group. This path writes `ValidationProblemDetails` directly and uses `HttpContext.TraceIdentifier`. MVC retains its separate model-state handling for malformed JSON and binding errors. Business failures continue to use `Result<T>`.
 
-### Menu-based user claim payload
+```json
+{
+  "type": "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.1",
+  "title": "Validation failed.",
+  "status": 400,
+  "detail": "One or more validation errors occurred.",
+  "instance": "/api/menus/add-menu",
+  "errors": { "Name": ["Provide a menu name."] },
+  "traceId": "request-trace-id"
+}
+```
 
-`UpdateUserClaimsRequest` contains `userId` and `menus`. Each menu contains `menuId` and a complete `claims` collection. Each claim contains `claim` and an explicit `blackListed` boolean. The grouped user claim response uses the same flag and includes the menu display name. Role menu responses return the permission codes for each menu.
+DTO setters trim menu names, menu search terms and submitted claim values. Duplicate values remain available for validation. FluentValidation does not trim properties or perform database business checks. Direct service calls bypass MVC validation. The existing `UpdateUserClaimsRequestValidator` targets a different DTO from the PUT and PATCH user-claim actions, so those actions depend on MVC binding and service checks for their current request types.
 
-### Claim retrieval
+### Claim requests and retrieval
 
-`GetRoleClaims` returns assigned claims grouped under active menus. It matches active menu associations by claim value and role type. Platform grants come from Identity role claims and respect their optional menu scope. Organisation grants require an active organisation and match the specified organisation and role. The unfiltered claim catalogue returns claim values grouped under active menus.
+| Service operation | Request | Success data and scope |
+| --- | --- | --- |
+| `GetRoleClaims` | `RoleIdRequest` with `roleId` and optional `organisationId` | `List<MenuClaimsResponse>`. Groups active grants under active menu associations of the role type. Platform Identity grants can be global or menu-scoped. Organisation grants belong to the selected active organisation and role. |
+| `GetAllClaims()` | No request body or filters | `List<MenuClaimsResponse>`. Returns the active menu claim catalogue grouped by menu. |
+| `GetUserClaims` | `GetUserClaimsRequest` with `userId`, `roleTypeId` and optional `organisationId` | `List<string>`. Returns distinct active direct permissions. Platform requests use Identity user claims and reject an organisation ID. Organisation requests require an active organisation and membership and use direct member grants. |
+| `GetAllClaims(UserRequest)` | `userId` and optional `organisationId` | `List<AllUserMenuClaimsResponse>`. Combines inherited and direct assignments, groups them through active menu associations, and marks matching exclusions with `blackListed`. Exclusion scope can be global within the selected Platform or Organisation context or limited to one menu. |
+| `GetPermissions` | `GetPermissionRequest` with optional `roleTypeId` and `active` | `List<PermissionResponse>` from the persisted catalogue, ordered by name. A supplied role type must exist and be active. Items contain `id`, `name`, `claimValue` and `active`. |
+| `UpdateRoleClaims` | `UpdateRoleClaimsRequest` with `roleId`, `roleTypeId`, optional `organisationId` and `menus` | Boolean result. Each menu contains `menuId` and a list of claim strings. Additive updates preserve omitted grants. |
+| `UpdateUserClaims` | PUT binds `EditClaimsRequest`. PATCH binds `UpdateClaimsRequest`. Both accept `userId`, optional `organisationId` and `menus`. | Boolean result. Each menu selection uses `menuId` and a list of claim strings. The DTO also exposes `menu`. The `blackListed` flag is part of the grouped response. |
 
-`GetUserClaims` accepts a user ID, role type ID and an organisation ID for Organisation requests. It returns distinct active direct permission values from Identity user claims or the selected active organisation membership.
+Example body for `PUT /api/claims/replace-user-claims` in the Platform scope.
+
+```json
+{
+  "userId": "d816d412-86bf-4dda-a909-c2ecb293212f",
+  "menus": [
+    {
+      "menuId": "c5725635-35ee-4bc8-85cb-8c1e19af2dc0",
+      "claims": ["get-all-menus"]
+    }
+  ]
+}
+```
 
 ### Role claim updates
 
@@ -150,7 +180,19 @@ The role type routes Platform assignments to Identity and Organisation assignmen
 
 The roles and claims endpoints are accessible without authentication pending the application-wide authorisation implementation. Role protection, role-type validation and organisation scoping remain part of the service.
 
-The named routes supply the OpenAPI operation IDs. Nexora uses the Online Voting System documentation attribute, registry, response models and Swashbuckle operation filter. Documentation keys such as Role.CreateRole identify definitions independently of the stable named routes. The route-name catalogue reads the generated `v1` document in-process. Route-name retrieval leaves the permission catalogue unchanged.
+### OpenAPI documentation and route names
+
+The API follows the Online Voting System documentation pattern. `ApiDocumentationAttribute` associates each action with a key in `ApiDocumentationRegistry`. The registry combines role, claim, permission and menu definitions. `ApiDocumentationOperationFilter` applies summaries, descriptions, status codes and schemas. Successful responses use `application/json` and problem responses use `application/problem+json`. Development exposes the `v1` document at `/openapi/v1.json` and registers Swagger UI.
+
+Controller attributes use literal lowercase kebab-case strings. The action route template matches the endpoint `Name` exactly, independently of the controller prefix. The registered names are unique across controllers and become OpenAPI operation IDs.
+
+`RoleClaimService.GetRouteNames()` resolves the configured `ISwaggerProvider` through the scoped service factory and reads `GetSwagger("v1")` in process. It returns nonblank operation IDs in `RouteNameResponse.name`, deduplicated and sorted case-insensitively. It makes no HTTP request or database write.
+
+### Permission codes and scope
+
+`Nexora.Models/Constants/PermissionConstants.cs` defines 27 Platform administration codes. For example, `PermissionConstants.Platform.AddMenu` has the value `add-menu`, which matches the literal route name. `Organisation` is empty because no registered endpoint has an established Organisation-only classification. Eleven shared operations are unclassified, covering user-role assignment and retrieval, user-claim editing and retrieval, and `get-menu-items`. The constants express catalogue classification and confer no access rights.
+
+The endpoint discovery attribute, classifier, options and synchroniser were removed, together with their DI bindings and startup trigger. There is no automatic import from OpenAPI into `Permissions`. The explicit reference-data command runs versioned seeding. Existing seed codes remain independent of the constants, including `create-menu` and `add-claims-to-menu`, which differ from `add-menu` and `add-menu-claim`. Existing grants are unaffected by the constants catalogue.
 
 | HTTP method | Route | Operation ID |
 | --- | --- | --- |
@@ -180,6 +222,12 @@ The named routes supply the OpenAPI operation IDs. Nexora uses the Online Voting
 | GET | `/api/claims/get-all-permissions` | `get-all-permissions` |
 | GET | `/api/claims/get-route-names` | `get-route-names` |
 
+### Role and assignment retrieval
+
+`GetRoleByUserId` and `GetUserRoles` accept a `UserRequest` with `userId` and read Identity user-role assignments. The single-role operation returns 404 for a missing user or no assignment, and 409 for multiple assignments. The list returns 404 for a missing user and an empty collection for a user with no assignments. Active and inactive roles can appear. Organisation membership lookup is a separate concern.
+
+`GET /api/roles/all-roles` calls the parameterless `GetRoles()` overload and returns the complete list, ordered by name. Role responses include role type, activation, system-defined status, claim count and user count.
+
 ### Cursor-based role listing
 
 `GET /api/roles/get-roles-page` accepts `cursor`, `pageSize`, `orderBy`, `descending`, `searchTerm`, `active` and `roleTypeId`. Ordering supports Name and Code with the role ID as the final sort key. The response includes `items`, `nextCursor` and `hasNextPage`. Clients submit the returned cursor with the same filters and order to continue. The cursor is protected by ASP.NET Core Data Protection. Deployments with multiple API instances need a shared key ring for continuity.
@@ -188,4 +236,4 @@ The existing page-number service contract remains available to internal callers.
 
 ### User claim writes
 
-The PUT operation replaces direct assignments and reconciles the user's menu blacklist against inherited role grants. The PATCH operation adds or reactivates selected direct assignments and retains omitted grants. Both use a serializable transaction. Organisation blacklist uniqueness includes the organisation ID. Platform blacklist entries have a null organisation ID.
+The PUT operation replaces direct assignments within the selected scope and reconciles exclusions against inherited grants. An omitted inherited grant can become a menu-scoped blacklist entry. The PATCH operation adds or reactivates selected direct assignments, clears matching scoped exclusions and retains omitted grants. Both use a serializable transaction and preserve inherited role grants. Organisation blacklist uniqueness includes the organisation ID. Platform blacklist entries have a null organisation ID. These operations manage stored grants and exclusions. Runtime caller authentication, tenant authorisation and endpoint enforcement remain planned.

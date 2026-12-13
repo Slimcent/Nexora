@@ -6,18 +6,47 @@ Menus form a shared navigation hierarchy. Menu claims associate a claim value an
 
 ## Menu management API
 
-The `/api/menus` controller delegates menu and claim operations to `IMenuService`. Action templates match their OpenAPI operation IDs. Menu names, search terms and submitted claim values are trimmed before request validation. Duplicate submitted claim values are rejected case-insensitively.
+`MenuController` delegates to `IMenuService`. All routes below are relative to `/api/menus`. Each success payload is returned in the [standard response envelope](../shared/application-responses.md#http-responses).
 
-| Operation | Endpoint names |
-| --- | --- |
-| Menu writes | `add-menu`, `update-menu`, `activation-toggle-menu`, `delete-menu` |
-| Menu reads | `get-menu`, `get-menu-items`, `get-all-menus`, `get-menus-with-claims` |
-| Claim writes | `add-menu-claim`, `delete-menu-claim`, `activation-toggle-menu-claim` |
-| Claim reads | `get-menu-claims`, `get-paged-menu-claims` |
+| HTTP method and action route | Service method | Request | Success data and rules |
+| --- | --- | --- | --- |
+| POST `add-menu` | `AddMenu` | `CreateUpdateMenuRequest` body with `name` | HTTP 201 with `MenuResponse`. Creates an active root menu after the highest root order position in a serializable transaction. A matching active name returns a conflict. |
+| PUT `update-menu` | `UpdateMenu` | `menuId` query and `CreateUpdateMenuRequest` body | `MenuResponse`. Renames an active menu, preserving its position. A missing menu returns 404, an inactive menu returns 400, and a matching active name returns 409. An unchanged name requires no write. |
+| PATCH `activation-toggle-menu` | `ActivationToggle` | `menuId` query | Boolean with the new state. A missing menu returns 404. Reactivation conflicts if another active menu uses its name. |
+| GET `get-menu` | `GetMenu` | `menuId` query | `MenuResponse` with its associated claims and count. A missing or inactive menu returns 404. |
+| POST `get-menu-items` | `GetMenuItems` | `MenuItemsRequest` body with `claims` | List of active menu names with at least one active association matching a supplied claim, ordered by `OrderId` and `Id`. |
+| DELETE `delete-menu` | `DeleteMenu` | `menuId` query | `true` after hard deletion. Missing menus return 404. Existing claim associations or children block deletion. Identity claim references also restrict deletion at the database level. |
+| POST `add-menu-claim` | `AddMenuClaim` | `AddClaimsToMenuRequest` body | `true`. Adds missing associations and reactivates inactive matches for the selected role type. Existing active and omitted associations remain intact. |
+| DELETE `delete-menu-claim` | `DeleteMenuClaim` | `AddClaimsToMenuRequest` body | `true`. Hard-deletes matching associations in the selected role type and preserves other associations. An empty match is a successful no-op. |
+| PATCH `activation-toggle-menu-claim` | `ActivationToggleMenuClaim` | `AddClaimsToMenuRequest` body | `true` after toggling each matching association. No matches return 404. |
+| GET `get-paged-menu-claims` | `GetMenuClaims(MenuAndClaimRequest)` | `menuId`, optional `searchTerm`, `orderBy`, `pageNumber` and `pageSize` query | `PagedResponse<MenuClaimResponse>`. Requires an active menu and searches the claim value by case-insensitive substring. Includes active and inactive associations across role types. |
+| GET `get-menu-claims` | `GetMenuClaims(GetMenuClaimsRequest)` | `menuId` and optional `roleTypeId` and `active` query | Complete list of `MenuClaimResponse` items for an existing menu, including an inactive menu. The optional filters apply to associations. |
+| GET `get-all-menus` | `GetAllMenus` | `MenuRequest` query | `PagedResponse<MenuResponse>` with claim counts and empty claim collections. |
+| GET `get-menus-with-claims` | `GetMenusWithClaims` | `MenuRequest` query | `PagedResponse<MenuResponse>` with claim counts and nested associations. |
 
-Menu pages are ordered by name and ID. Claim pages are ordered by claim value and ID. Role-type filters restrict both the count and nested claims returned by `get-menus-with-claims`.
+`MenuRequest` supports optional `active`, `roleTypeId`, `searchTerm`, `orderBy`, `pageNumber` and `pageSize`. The search matches menu names by case-insensitive substring. A role-type filter requires a matching association and scopes the claim count and nested claims to that role type. The active filter applies to menus. Menu pages sort by name and ID. Both claim-list operations sort by claim value and ID. [Pagination](../shared/data/pagination.md)
 
-The endpoints currently accept requests without authorisation. Public deployment remains pending authorisation.
+### Claim association writes
+
+`AddClaimsToMenuRequest` contains a hyphenated GUID `menuId`, a positive numeric `roleTypeId` and a non-empty `claims` array. The three write operations require an active menu. Additions compare claim values case-insensitively and use the unique database index on menu, role type and claim value as a final constraint. Deletion and toggling match the stored claim value against the selected values in memory. Clients can reuse the value returned as `MenuClaimResponse.name` to preserve its casing. Adding an association does not grant a role or user permission.
+
+Example body for `POST /api/menus/add-menu-claim`. The numeric role type ID is illustrative and must correspond to an existing role type.
+
+```json
+{
+  "menuId": "c5725635-35ee-4bc8-85cb-8c1e19af2dc0",
+  "roleTypeId": 1,
+  "claims": ["get-all-menus"]
+}
+```
+
+A successful write returns `{"success":true,"data":true}`. `MenuResponse` exposes `id`, `name`, `orderId`, `claimCount`, `active` and `claims`. Each associated `MenuClaimResponse` exposes `id`, `name` (the stored claim value), `roleTypeId` and `active`.
+
+Menu operations use structured logging. Writes log successful outcomes at Information, expected failures at Warning and routine reads at Debug. Claim-write logs include counts when available.
+
+### Operational limits
+
+The menu endpoints currently accept requests without authorisation. Public deployment depends on the application-wide access-control implementation. Concurrent renames and reactivations can race the active-name check because the database does not enforce active-name uniqueness. Root creation serialises its name check and order assignment. Hierarchy editing and general cycle prevention remain unimplemented.
 
 ## Tables
 
@@ -91,7 +120,8 @@ sequenceDiagram
 | --- | --- |
 | Entity definitions and Fluent API mappings | Implemented |
 | Menu-grouped role claim retrieval | Implemented |
-| Scoped menu retrieval and hierarchy validation | Not implemented |
+| Menu and claim management, including role-type-filtered retrieval | Implemented |
+| Hierarchy editing and general cycle prevention | Not implemented |
 
 The `DecoupleMenuClaimAssociations` migration copies each linked permission code and role type into the existing menu-claim row. It validates the backfill before replacing the old foreign keys and indexes. Recovery of the old schema and data requires a pre-migration backup.
 

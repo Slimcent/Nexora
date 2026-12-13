@@ -390,7 +390,7 @@ Transaction coordination also accounts for subscription changes that affect the 
 
 ## 9. Security Architecture
 
-The security architecture combines authentication, organisation-scoped authorisation and subscription entitlements.
+The security design combines runtime authentication, organisation-scoped authorisation and subscription entitlements. Runtime authentication and caller authorisation remain planned.
 
 Authentication establishes user identity. Membership and permission validation determine access to organisation resources.
 
@@ -398,7 +398,7 @@ Subscription entitlements determine whether a feature is available under the org
 
 Public QR redirects do not require authentication. Redirect resolution validates the public code, QR status and configured website.
 
-Tenant isolation is enforced through application-level ownership checks and tenant-aware persistence operations.
+Implemented claim and membership operations scope persistence to the selected organisation. These data checks do not authenticate callers or authorise them to administer the selected organisation.
 
 `GetRouteNames()` reads operation IDs from the configured OpenAPI document. Route-name retrieval is read-only. The permission catalogue is stored independently in `Permissions`, and startup does not import endpoint names into it.
 
@@ -427,7 +427,7 @@ flowchart TB
     UOW --> SQLITE
 ```
 
-Each relational test owns an in-memory SQLite connection and arranges its own records. Context tests validate the SQL Server model and generated DDL without opening a server connection. SQL Server Testcontainers and executable module-specific tests remain design items. [Shared data test responsibilities](data/README.md#tests)
+Shared relational tests use independent SQLite databases for service scenarios and isolated LocalDB databases for SQL Server migration, locking and cursor checks. Context tests also validate the SQL Server model and generated DDL without a live connection. SQL Server Testcontainers remain a design item. [Shared data test responsibilities](data/README.md#tests)
 
 ## 11. Deployment Architecture
 
@@ -467,12 +467,12 @@ The billing integration design places provider communication and webhook process
 | ORM | Entity Framework Core |
 | Authentication | ASP.NET Core Identity |
 | Unit Testing | xUnit |
-| Integration Testing | xUnit and Testcontainers |
+| Integration Testing | xUnit, ASP.NET Core TestServer, SQLite and SQL Server LocalDB |
 | Containerisation | Docker |
 | CI/CD | GitHub Actions |
 | Observability | OpenTelemetry |
 
-The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNetCore.SwaggerUI.
+The API uses Swashbuckle for OpenAPI generation and development Swagger UI. `AddNexoraApi` registers the document, operation filters and one scoped MVC validation filter. `AddSharedServices` registers the scoped service factory, role claim service and menu service, and scans `Nexora.Models` for validators and AutoMapper profiles. [API documentation and validation](application-responses.md) · [Mapping and pagination](data/pagination.md)
 
 ## 13. Implementation Status
 
@@ -482,6 +482,7 @@ The API currently references Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNet
 | Entity models, Fluent API mappings and transactional automatic auditing | Implemented |
 | `NexoraDbContext`, SQL Server registration, entity tracking and shared persistence tests | Implemented |
 | Repository, Unit of Work and explicit transaction coordination | Implemented |
-| Migrations, runtime authentication, business endpoints and module business test cases | Not implemented |
+| SQL Server migrations, menu administration, role and claim administration, and permission catalogue reads | Implemented |
+| Runtime authentication, caller authorisation and endpoint permission enforcement | Not implemented |
 
 The [database guide](../database/README.md) records the configured schema. The [auditing guide](../database/auditing.md) describes event outcomes, optional locations and durable actor and target snapshots.

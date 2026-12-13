@@ -39,7 +39,7 @@ Other timestamp columns follow their individual mappings.
 | --- | --- |
 | Entity definitions and mappings | Implemented. The repository configures 40 tables, including Identity login and provider token types. |
 | `NexoraDbContext` and automatic tracking updates | Implemented |
-| [SQL Server migrations](../shared/data/migrations.md) | Local `NexoraDb` previously applied migrations through `TrackAuditOutcomes`. `AddUserClaimBlacklist`, `ScopeUserClaimsToMenus` and `ScopeRoleClaimsToMenus` are available for application. |
+| [SQL Server migrations](../shared/data/migrations.md) | The last documented upgrade of the persistent local `NexoraDb` reached `TrackAuditOutcomes`. The repository includes forward migrations through `AddPlanEntitlementId`. Recent schema changes were exercised in isolated test databases. The current migration history of the persistent database was not checked during the documentation review. |
 | [Foundation reference data](../shared/data/seeding.md) | Twelve independently versioned operations manage foundation lookups, roles, administration permissions and menu links. |
 | [Seed completion and migration history](seeding/seed-history.md) | Applied migrations and seed completion have separate history tables. |
 | Local initialization | Development supports automatic LocalDB migration and versioned seeding. Production initialization is explicit. |

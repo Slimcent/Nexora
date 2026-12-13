@@ -8,6 +8,17 @@ Migration history records schema and model-data changes applied by EF. After app
 
 `AddLookupCodesAndGender` backfills predefined codes and adds the optional account gender relationship. `AddSeedHistory` adds the version ledger. `UseGeneratedLookupIdentifiers` preserves existing rows, removes model-managed reference inserts from the current model, and backfills QR type codes before replacing the QR type constraint. `ProtectSystemLookups` adds the protection flag and backfills existing foundation codes without replaying seed versions. `TrackAuditOutcomes` adds tracking metadata and initialises existing outcomes as active, with the migration UTC time and no user attribution. `AddUserClaimBlacklist` adds audited user permission exclusions and separate uniqueness constraints for global and menu-scoped exclusions. `ScopeUserClaimsToMenus` adds an optional menu reference to direct user claims. Existing claims retain their global scope. `ScopeRoleClaimsToMenus` adds a nullable menu FK and supporting indexes to role claims. Existing rows retain a null menu. Fresh installations apply the migrations in order.
 
+| Recent migration | Schema and data changes |
+| --- | --- |
+| `AddOrganisationInvitations` | Adds invitation records with a tenant FK, optional role FK, unique token hash and expiry index. |
+| `AddOrganisationRolePermissions` | Creates the tenant-role grant table with organisation, role and permission FKs. |
+| `DecoupleMenuClaimAssociations` | Backfills menu claim values and role types before replacing the old permission and role relationships. Downgrade requires restoration from a backup. |
+| `RenamePermissionClaimValueAndKeyOrganisationRolePermissions` | Renames the persisted permission code to `ClaimValue`, backfills GUID IDs for role grants and preserves uniqueness on organisation, role and permission. |
+| `ScopeUserClaimBlacklistAndKeyDirectPermissions` | Adds optional organisation scope and filtered uniqueness to blacklist entries, and backfills direct member grant IDs while retaining unique membership and permission pairs. Existing blacklist entries with a null organisation retain Platform scope. |
+| `AddPlanEntitlementId` | Adds and backfills `varchar(36)` GUID IDs before replacing the composite primary key. The unique plan and feature pair and both foreign keys remain. Downgrade restores the composite key. |
+
+LocalDB integration tests cover the blacklist and direct grant migration, as well as the entitlement migration with existing rows, uniqueness enforcement and downgrade followed by re-upgrade. These isolated checks do not establish which migrations are applied to a persistent database.
+
 ```mermaid
 flowchart LR
     Models["Identity and Fluent API mappings"] --> Model["NexoraDbContext model"]

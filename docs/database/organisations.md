@@ -17,7 +17,7 @@ SubscriptionManagement models tenants, membership roles, organisation role grant
 
 ## Business rules
 
-A user can belong to several tenants. The filtered index permits inactive history and limits each user to one active membership per tenant. A direct grant is bound to the tenant and user through that specific membership. The composite key stores one row per membership and permission, supporting deactivation and reactivation.
+A user can belong to several tenants. The filtered index permits inactive history and limits each user to one active membership per tenant. A direct grant is bound to the tenant and user through that specific membership. The unique membership and permission pair supports one direct grant per pair, including deactivation and reactivation.
 
 Organisation role claim retrieval matches active grants for the selected organisation and role against active menu associations. Direct member grants are stored separately. Platform grants use the Identity claim tables.
 
@@ -114,8 +114,9 @@ sequenceDiagram
 | --- | --- |
 | Organisation role grant reads | Implemented |
 | Scoped role claim retrieval | Implemented |
-| Role and direct member grant management and tenant authorisation | Not implemented |
+| Role grant and direct member grant management | Implemented |
+| Caller authentication and tenant authorisation | Not implemented |
 
-Migration `20261211012350_AddOrganisationRolePermissions` creates the organisation role grant table. `RenamePermissionClaimValueAndKeyOrganisationRolePermissions` renames the permission identifier column in place, assigns a GUID to each existing role grant and retains uniqueness across the original organisation, role and permission combination.
+Migration `20261211012350_AddOrganisationRolePermissions` creates the organisation role grant table. `RenamePermissionClaimValueAndKeyOrganisationRolePermissions` renames the permission identifier column in place, assigns a GUID to each existing role grant and retains uniqueness across the original organisation, role and permission combination. `ScopeUserClaimBlacklistAndKeyDirectPermissions` backfills GUID keys for direct membership grants, retains the unique membership and permission pair, and extends exclusions with an optional organisation FK. [Migration history](../shared/data/migrations.md)
 
 Schema deployment status is recorded in the [database index](README.md#implementation-status).

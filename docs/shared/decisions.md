@@ -90,7 +90,7 @@ Tenant isolation is enforced through authorisation and tenant-aware persistence 
 
 **Decision**
 
-Main entities use string GUID identifiers, while suitable lookup entities use numeric identifiers.
+Application-owned business entities use string GUID identifiers. Suitable lookup entities use database-generated numeric identifiers and stable seed codes. Identity claims retain their inherited integer IDs. Identity user-role, login and token records retain their framework composite keys. Unique business-key indexes protect entitlement pairs and scoped grant combinations independently of their surrogate keys.
 
 **Rationale**
 
@@ -173,6 +173,16 @@ Classes use traditional declarations with inheritance clauses on the same line. 
 `AuditTrail` stores event metadata and optional before-and-after JSON text. A required `AuditOutcome` classifies each event, and an optional `AuditLocation` stores IP-derived and device location details. Actor and target identifiers are snapshots without business-table foreign keys, so business record deletion preserves event history. Audit relationships use restricted deletes.
 
 `PendingAuditEntry` is an in-memory EF Core helper in `Nexora.Data`. The [auditing mappings](../database/auditing.md) are implemented.
+
+## ADR-015: API permission catalogue
+
+**Decision**
+
+Permission constants use the existing endpoint names. OpenAPI provides a read-only list of registered operation IDs. Versioned reference-data seeding and persisted grants remain separate from endpoint registration.
+
+**Rationale**
+
+An endpoint registration does not determine its role type or grant access. Keeping the catalogue explicit prevents newly registered endpoints from populating permission tables during startup. The former discovery and synchronisation registrations were removed. [API permission codes](application-responses.md#permission-codes-and-scope)
 
 ## Implementation Status
 

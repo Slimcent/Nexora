@@ -39,7 +39,7 @@ A role claim grants a permission to a role. A direct user claim grants a permiss
 
 `MenuClaims` associates claim values and role types with menus. `ApplicationRoleClaim.MenuId` associates a stored role grant with a menu. A null value leaves the grant unscoped. Role claims can represent supported API endpoint permissions by storing their stable codes in `ClaimValue`. Endpoint code matching and menu grouping are application responsibilities.
 
-`RoleClaimService` supports single and bulk role creation. See [role creation](../shared/application-responses.md#role-creation) for request validation and transaction behaviour. Claim management and effective-permission evaluation are **Not implemented**.
+`RoleClaimService` manages roles, assignments and scoped claim grants. It also reads inherited and direct claims with blacklist indicators. Runtime authorisation and endpoint enforcement remain unimplemented. [Role and claim administration](../shared/application-responses.md#role-and-claim-administration-api)
 
 ### Role claim columns and constraints
 
@@ -230,7 +230,7 @@ sequenceDiagram
 | Component | Status |
 | --- | --- |
 | Entity definitions and Fluent API mappings | Implemented |
-| Role, assignment and permission-claim service | Not implemented |
+| Role, assignment and permission-claim service | Implemented |
 | Token execution flow | Design specified |
 | Profile creation, authorisation and token rotation | Not implemented |
 

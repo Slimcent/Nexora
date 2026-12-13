@@ -42,15 +42,27 @@ The shared integration project mirrors production components under `tests/Shared
 | Directory | Coverage |
 | --- | --- |
 | `Data/Context` | Scoped context registration, SQL Server mappings and DDL generation without a live server. |
-| `Data/Extensions` | Query pagination, approved sorting, filtering, metadata and cancellation. |
+| `Data/Pagination` | Relational offset queries, stable tie-breaking, approved repository sorting, filtering before counting, metadata and cancellation. |
 | `Data/Infrastructure/Tracking` | HTTP current-user resolution, metadata updates, unchanged entities and cancellation. |
 | `Data/Infrastructure/Auditing` | Change detection, redaction, generated identifiers and request metadata. |
 | `Data/Repository` | Staged mutations, key lookups, filtering, pagination, sorting, projection, includes, split queries, tracking and cancellation. |
 | `Data/UnitOfWork` | Scoped repository caching, shared context, saves, transaction completion and failure cleanup, and synchronous and asynchronous disposal. |
 
-`SqliteTestDatabase` in `Data/Context` creates an isolated in-memory relational database for each test that needs persistence. Each test arranges its own records. The SQLite tests exercise writes and transactions, while the SQL Server checks cover provider metadata and DDL generation.
+`SqliteTestDatabase` in `Data/Context` creates an isolated in-memory relational database for each test that needs persistence. Each test arranges its own records. SQLite tests exercise relational queries, writes and transactions. SQL Server model tests inspect the provider model and generated DDL. LocalDB integration tests also execute migrations, transaction and locking scenarios, and the role cursor query against isolated SQL Server databases.
 
 The shared project hosts isolated claims-extension and pagination unit tests under `Unit/Models/Extensions` and `Unit/Models/Pagination` with the `Unit` category. Audit tests reuse the relational fixture and exercise successful and failed writes across repository transactions.
+
+### Recent administration and API verification
+
+| Test coverage | Behaviour checked |
+| --- | --- |
+| `MenuServiceTests` | Menu lifecycle and deletion restrictions, scoped claim additions and reactivation, selected deletion and toggling, paging, response fields, mapping and structured logs. |
+| `RoleClaimServiceTests` | Role and claim operations, organisation scope, Owner protection, role pagination and DI-resolved AutoMapper configuration validation. |
+| `ValidationFilterTests` | HTTP 400 response shape, grouped and deduplicated errors, cancellation, action short-circuiting, multiple arguments, and MVC malformed-body handling. |
+| `RoleClaimsApiTests` | Controller delegation, all 38 controller operation IDs, route-template equality, registry and schema coverage, route-name retrieval, and permission code format, uniqueness and coverage. |
+| Pagination, repository and SQL Server tests | Offset boundaries and metadata, relational ordering, cursor continuation and filter binding, and migration backfill and rollback checks. |
+
+Verification ran `dotnet test Nexora.slnx --no-build -m:1 -v:minimal` with `NEXORA_SQLSERVER_TEST_CONNECTION` targeting LocalDB. The run used the existing Debug build and isolated test databases. Results were 23 caching tests passed and 376 shared tests passed, with no failures and eight existing skipped role-service tests. The skipped scenarios were not verified by this run.
 
 ## Implementation status
 
