@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Nexora.Data.Context;
-using Nexora.Data.Extensions;
+using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
 using Nexora.Data.Repository;
 using Nexora.IntegrationTests.Data.Context;
@@ -8,7 +8,7 @@ using Nexora.Models.Entities.SubscriptionManagement;
 using Nexora.Models.Pagination;
 using Xunit;
 
-namespace Nexora.IntegrationTests.Data.Extensions;
+namespace Nexora.IntegrationTests.Data.Pagination;
 
 public class PaginationExtensionsTests
 {
@@ -28,14 +28,10 @@ public class PaginationExtensionsTests
         context.SaveChanges();
         context.ChangeTracker.Clear();
         TestParameters parameters = new() { PageNumber = 2, PageSize = 1, OrderBy = "name-desc", SearchTerm = "ignored" };
-        Dictionary<string, Func<IQueryable<Organisation>, IOrderedQueryable<Organisation>>> approvedSorts = new()
-        {
-            ["name-desc"] = query => query.OrderByDescending(entity => entity.Name)
-        };
         using CancellationTokenSource cancellation = new();
 
         PagedList<Organisation> page = await repository.GetQueryable().AsNoTracking().Where(entity => entity.Active)
-            .GetPagedItems(parameters, approvedSorts, cancellation.Token);
+            .GetPagedItems(parameters, x => x.Id, x => x.OrderByDescending(entity => entity.Name), cancellation.Token);
 
         Assert.Equal("b", Assert.Single(page).Id);
         Assert.Equal(3, page.MetaData.TotalCount);
@@ -44,18 +40,17 @@ public class PaginationExtensionsTests
         Assert.Equal(cancellation.Token, observer.Token);
         Assert.Empty(context.ChangeTracker.Entries());
 
-        PagedList<Organisation> empty = await repository.GetQueryable().Where(entity => entity.Name == "Missing").GetPagedItems(new TestParameters());
+        PagedList<Organisation> empty = await repository.GetQueryable().Where(entity => entity.Name == "Missing").GetPagedItems(new TestParameters(), x => x.Id);
         Assert.Empty(empty);
         Assert.Equal(0, empty.MetaData.TotalCount);
         Assert.Equal(0, empty.MetaData.TotalPages);
 
-        PagedList<Organisation> preordered = await repository.GetQueryable()
-            .OrderByDescending(entity => entity.Name).Where(entity => entity.Active).AsNoTracking()
-            .GetPagedItems(new TestParameters { PageNumber = 2, PageSize = 1 });
-        Assert.Equal("b", Assert.Single(preordered).Id);
+        PagedList<Organisation> byId = await repository.GetQueryable().Where(x => x.Active)
+            .GetPagedItems(new TestParameters { PageNumber = 2, PageSize = 1 }, x => x.Id);
+        Assert.Equal("b", Assert.Single(byId).Id);
 
         cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.GetQueryable().GetPagedItems(parameters, approvedSorts, cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.GetQueryable().GetPagedItems(parameters, x => x.Id, x => x.OrderByDescending(entity => entity.Name), cancellation.Token));
     }
 
     [Fact]
@@ -67,7 +62,7 @@ public class PaginationExtensionsTests
         IRepository<Organisation> repository = new Repository<Organisation>(context);
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            repository.GetQueryable().GetPagedItems(new TestParameters { OrderBy = "Name DESC" }));
+            repository.GetPagedItemsAsync(new TestParameters { OrderBy = "Name DESC" }));
         Assert.Equal(0, observer.Reads);
     }
 

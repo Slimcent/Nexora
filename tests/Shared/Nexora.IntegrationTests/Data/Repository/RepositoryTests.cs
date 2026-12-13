@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Nexora.Models.Constants;
 using Nexora.Data.Context;
 using Nexora.Data.Interfaces;
 using Nexora.Data.Repository;
@@ -12,31 +14,143 @@ namespace Nexora.IntegrationTests.Data.Repository;
 public class RepositoryTests
 {
     [Fact]
-    public async Task WritesStageChangesUntilContextSaves()
+    public async Task EntityWritesSaveTrackedAndDetachedChangesAndDeleteCollectionsOnce()
+    {
+        using SqliteTestDatabase database = new();
+        OrganisationSaveObserver observer = new();
+        await using NexoraDbContext context = database.CreateContext(interceptors: [observer]);
+        await using NexoraDbContext reader = database.CreateContext();
+        IRepository<Organisation> repository = new Repository<Organisation>(context);
+        Organisation first = new() { Name = "First", Description = "Keep" };
+        Organisation second = new() { Name = "Second" };
+        Organisation third = new() { Name = "Third" };
+        await repository.AddRangeAsync([first, second, third]);
+
+        DateTime createdAt = first.CreatedAt;
+        first.Name = "Edited";
+        Assert.Same(first, await repository.UpdateAsync(first));
+        Assert.False(observer.DescriptionModified);
+        context.Entry(third).State = EntityState.Detached;
+        second.Name = "Tracked update";
+        third.Name = "Detached update";
+        int savesBeforeBatch = observer.Count;
+        await repository.UpdateRangeAsync([second, third]);
+
+        Assert.Equal(savesBeforeBatch + 1, observer.Count);
+        Assert.Equal(["Detached update", "Edited", "Tracked update"], (await repository.SelectAsync(x => x.Name)).Order());
+        Organisation stored = await reader.Organisations.AsNoTracking().SingleAsync(x => x.Id == first.Id);
+        Assert.Equal("Keep", stored.Description);
+        Assert.Equal(createdAt, stored.CreatedAt);
+
+        Assert.True(await repository.DeleteAsync(first));
+        savesBeforeBatch = observer.Count;
+        await repository.DeleteRangeAsync([second, third]);
+        Assert.Equal(savesBeforeBatch + 1, observer.Count);
+        Assert.False(await reader.Organisations.AnyAsync());
+    }
+
+    [Fact]
+    public async Task DetachedCollectionUpdateHonoursOriginalConcurrencyStampAndPreservesRoleType()
     {
         using SqliteTestDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
+        await using NexoraDbContext competingContext = database.CreateContext();
+        IRepository<ApplicationRole> repository = new Repository<ApplicationRole>(context);
+        ApplicationRole detached = (await repository.GetSingleByAsync(x => x.Code == SeedingConstants.Roles.SupportCode))!;
+        ApplicationRole competingRole = await competingContext.Roles.SingleAsync(x => x.Id == detached.Id);
+        competingRole.Description = "Competing update";
+        competingRole.ConcurrencyStamp = Guid.NewGuid().ToString();
+        await competingContext.SaveChangesAsync();
+
+        detached.Description = "Stale update";
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => repository.UpdateRangeAsync([detached]));
+
+        ApplicationRole stored = await competingContext.Roles.AsNoTracking().Include(x => x.RoleType).SingleAsync(x => x.Id == detached.Id);
+        Assert.Equal("Competing update", stored.Description);
+        Assert.Equal(competingRole.ConcurrencyStamp, stored.ConcurrencyStamp);
+        Assert.Equal(detached.RoleTypeId, stored.RoleType.Id);
+    }
+
+    private sealed class OrganisationSaveObserver : SaveChangesInterceptor
+    {
+        public int Count { get; private set; }
+        public bool DescriptionModified { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<Organisation>[] changes = eventData.Context!.ChangeTracker.Entries<Organisation>()
+                .Where(x => x.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToArray();
+            if (changes.Length > 0)
+            {
+                Count++;
+                DescriptionModified = changes.Any(x => x.Property(x => x.Description).IsModified);
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+
+    [Fact]
+    public async Task AsynchronousWritesPersistEachOperation()
+    {
+        using SqliteTestDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await using NexoraDbContext reader = database.CreateContext();
         IRepository<Organisation> repository = new Repository<Organisation>(context);
         Organisation first = new() { Name = "First" };
         Organisation second = new() { Name = "Second" };
         Organisation third = new() { Name = "Third" };
+
         Assert.Same(first, await repository.AddAsync(first));
+        Assert.Equal("First", (await reader.Organisations.AsNoTracking().SingleAsync()).Name);
         await repository.AddRangeAsync([second, third]);
-        repository.AddRange([new Organisation { Name = "Fourth" }]);
-        Assert.Equal(EntityState.Added, context.Entry(first).State);
-        Assert.Equal(0, await repository.CountAsync());
-        Assert.Equal(4, await context.SaveChangesAsync());
+        Assert.Equal(3, await reader.Organisations.CountAsync());
 
         Assert.Same(first, await repository.UpdateAsync(first.Id, entity => entity.Name = "Edited"));
-        Assert.Equal(1, await repository.UpdateRangeAsync(entity => entity.Id == second.Id, entity => entity.Name = "Batch"));
-        Assert.True(await repository.DeleteByIdAsync(third.Id));
-        Assert.False(await repository.DeleteAsync(entity => entity.Name == "Missing"));
-        Assert.Equal(4, await repository.CountAsync());
-        Assert.Equal(3, await context.SaveChangesAsync());
-        Assert.Equal("Edited", repository.GetSingleBy(entity => entity.Id == first.Id)!.Name);
-        Assert.Equal("Batch", (await repository.GetByIdAsync(second.Id))!.Name);
-        Assert.Null(repository.GetById(third.Id));
+        Assert.Equal("Edited", (await reader.Organisations.AsNoTracking().SingleAsync(x => x.Id == first.Id)).Name);
+        Assert.Equal(2, await repository.UpdateRangeAsync(x => x.Id != first.Id, x => x.Name = "Batch"));
+        Assert.Equal(2, await reader.Organisations.CountAsync(x => x.Name == "Batch"));
+
+        Assert.True(await repository.DeleteAsync(x => x.Id == first.Id));
+        Assert.False(await repository.DeleteAsync(x => x.Id == first.Id));
+        Assert.False(await reader.Organisations.AnyAsync(x => x.Id == first.Id));
+        Assert.True(await repository.DeleteByIdAsync(second.Id));
+        Assert.False(await reader.Organisations.AnyAsync(x => x.Id == second.Id));
+        Assert.Equal(1, await repository.DeleteRangeAsync(x => x.Name == "Batch"));
+        Assert.False(await reader.Organisations.AnyAsync());
     }
+
+    [Fact]
+    public async Task SynchronousWritesAndAsynchronousReadsLeaveChangesStaged()
+    {
+        using SqliteTestDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        IRepository<Organisation> repository = new Repository<Organisation>(context);
+        Organisation existing = repository.Add(new Organisation { Name = "Original" });
+        Organisation removed = repository.Add(new Organisation { Name = "Remove" });
+        await context.SaveChangesAsync();
+
+        Organisation added = repository.Add(new Organisation { Name = "Added" });
+        Organisation ranged = new() { Name = "Ranged" };
+        repository.AddRange([ranged]);
+        existing.Name = "Edited";
+        repository.UpdateRange([existing]);
+        repository.Delete(removed);
+
+        Assert.Equal("Original", (await repository.GetSingleByAsync(x => x.Id == existing.Id))!.Name);
+        Assert.Equal(2, (await repository.GetByAsync()).Count);
+        Assert.True(await repository.AnyAsync(x => x.Id == removed.Id));
+        Assert.Equal(2, await repository.CountAsync());
+        Assert.Equal(EntityState.Added, context.Entry(added).State);
+        Assert.Equal(EntityState.Added, context.Entry(ranged).State);
+        Assert.Equal(EntityState.Modified, context.Entry(existing).State);
+        Assert.Equal(EntityState.Deleted, context.Entry(removed).State);
+
+        await context.SaveChangesAsync();
+        Assert.Equal(3, await repository.CountAsync());
+    }
+
 
     [Fact]
     public async Task PaginationAndLastUseStableOrderingAndValidateBounds()
