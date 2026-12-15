@@ -1,3 +1,6 @@
+using Nexora.Data.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
@@ -181,7 +184,8 @@ public class RequestMiddlewareTests
             EnvironmentName = environment
         });
         builder.WebHost.UseTestServer();
-        builder.Services.AddNexoraApi();
+        builder.Configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+        builder.Services.AddNexoraApi(builder.Configuration).AddNexoraData();
         builder.Services.AddHttpsRedirection(options => options.HttpsPort = 443);
         if (logDirectory is null)
         {

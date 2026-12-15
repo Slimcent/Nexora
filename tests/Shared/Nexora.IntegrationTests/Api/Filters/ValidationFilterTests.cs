@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -22,6 +24,7 @@ public class ValidationFilterTests
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
         builder.Services.AddNexoraApi(builder.Configuration);
         builder.Services.AddControllers().AddApplicationPart(typeof(ValidationProbeController).Assembly);
         ProbeValidator validator = new();

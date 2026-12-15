@@ -1,3 +1,4 @@
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
@@ -36,6 +37,58 @@ namespace Nexora.IntegrationTests.Data.SeedData;
 
 public class SqlServerSeedApplicationDataTests
 {
+    [SqlServerFact]
+    public async Task OrganisationClaimTableRenamePreservesRecordsAndRelationshipsInBothDirections()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        const string previous = "20261213154111_AddPlanEntitlementId";
+        IMigrator migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(previous);
+        await SeedApplicationData.EnsurePopulated(context);
+
+        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
+        long userTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        ApplicationUser user = new() { UserName = "claim-migration-user", UserTypeId = userTypeId };
+        Organisation organisation = new() { Name = "Claim migration" };
+        OrganisationMembership membership = new() { User = user, Organisation = organisation, Role = role };
+        Permission permission = new() { Name = "Migration permission", ClaimValue = "claims-migrate", RoleTypeId = role.RoleTypeId };
+        context.AddRange(user, organisation, permission);
+        await context.SaveChangesAsync();
+        await InsertHistoricalMembership(context, membership.Id, organisation.Id, user.Id, role.Id);
+
+        string roleClaimId = Guid.NewGuid().ToString();
+        string userClaimId = Guid.NewGuid().ToString();
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationRolePermissions] ([Id], [OrganisationId], [RoleId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({roleClaimId}, {organisation.Id}, {role.Id}, {permission.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            INSERT INTO [OrganisationUserPermissions] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({userClaimId}, {membership.Id}, {permission.Id}, 0, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """);
+
+        await migrator.MigrateAsync("20261214152110_RenameOrganisationPermissionTables");
+        OrganisationRoleClaim roleClaim = await context.OrganisationRoleClaims.AsNoTracking().Include(x => x.Permission).SingleAsync();
+        OrganisationUserClaim userClaim = await context.OrganisationUserClaims.AsNoTracking().SingleAsync();
+        string membershipId = await context.OrganisationUserClaims.Select(x => x.OrganisationMembership.Id).SingleAsync();
+        Assert.Equal((roleClaimId, organisation.Id, role.Id, permission.Id, true),
+            (roleClaim.Id, roleClaim.OrganisationId, roleClaim.RoleId, roleClaim.Permission.Id, roleClaim.Active));
+        Assert.Equal((userClaimId, membership.Id, permission.Id, false),
+            (userClaim.Id, membershipId, userClaim.PermissionId, userClaim.Active));
+        context.OrganisationRoleClaims.Add(new OrganisationRoleClaim { OrganisationId = organisation.Id, RoleId = role.Id, PermissionId = permission.Id });
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        context.ChangeTracker.Clear();
+        context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembershipId = membership.Id, PermissionId = permission.Id });
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        context.ChangeTracker.Clear();
+
+        await migrator.MigrateAsync(previous);
+        Assert.Equal(roleClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationRolePermissions]").SingleAsync());
+        Assert.Equal(userClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationUserPermissions]").SingleAsync());
+        await migrator.MigrateAsync("20261214152110_RenameOrganisationPermissionTables");
+        Assert.Equal(roleClaimId, await context.OrganisationRoleClaims.Select(x => x.Id).SingleAsync());
+        Assert.Equal(userClaimId, await context.OrganisationUserClaims.Select(x => x.Id).SingleAsync());
+    }
+
     [SqlServerFact]
     public async Task PlanEntitlementMigrationPreservesRowsAndUniquePairs()
     {
@@ -86,8 +139,9 @@ public class SqlServerSeedApplicationDataTests
         OrganisationMembership membership = new() { Organisation = first, User = user, RoleId = role.Id };
         Permission read = new() { ClaimValue = "migrate-read", Name = "Read", RoleTypeId = role.RoleTypeId };
         Permission write = new() { ClaimValue = "migrate-write", Name = "Write", RoleTypeId = role.RoleTypeId };
-        context.AddRange(membership, second, read, write);
+        context.AddRange(user, first, second, read, write);
         await context.SaveChangesAsync();
+        await InsertHistoricalMembership(context, membership.Id, first.Id, user.Id, role.Id);
 
         foreach (Permission permission in new[] { read, write })
         {
@@ -97,11 +151,12 @@ public class SqlServerSeedApplicationDataTests
                 """);
         }
 
-        await context.Database.MigrateAsync();
-        List<OrganisationUserPermission> grants = await context.OrganisationUserPermissions.AsNoTracking().ToListAsync();
-        Assert.Equal(2, grants.Select(x => x.Id).Distinct().Count());
-        Assert.All(grants, x => Assert.True(Guid.TryParseExact(x.Id, "D", out _)));
-        Assert.Equal(new[] { read.Id, write.Id }.Order(), grants.Select(x => x.PermissionId).Order());
+        await context.GetService<IMigrator>().MigrateAsync("20261213004052_ScopeUserClaimBlacklistAndKeyDirectPermissions");
+        List<string> grantIds = await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationUserPermissions]").ToListAsync();
+        List<string> permissionIds = await context.Database.SqlQueryRaw<string>("SELECT [PermissionId] AS [Value] FROM [OrganisationUserPermissions]").ToListAsync();
+        Assert.Equal(2, grantIds.Distinct().Count());
+        Assert.All(grantIds, id => Assert.True(Guid.TryParseExact(id, "D", out _)));
+        Assert.Equal(new[] { read.Id, write.Id }.Order(), permissionIds.Order());
 
         context.UserClaimBlacklist.AddRange(
             new UserClaimBlacklist { UserId = user.Id, Claim = "migrate-read" },
@@ -112,9 +167,18 @@ public class SqlServerSeedApplicationDataTests
         context.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, OrganisationId = second.Id, Claim = "MIGRATE-READ" });
         await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
         context.ChangeTracker.Clear();
-        context.OrganisationUserPermissions.Add(new OrganisationUserPermission { OrganisationMembershipId = membership.Id, PermissionId = read.Id });
-        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        SqlException duplicateGrant = await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationUserPermissions] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {membership.Id}, {read.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """));
+        Assert.Equal(2601, duplicateGrant.Number);
     }
+
+    private static Task<int> InsertHistoricalMembership(NexoraDbContext context, string membershipId, string organisationId, string userId, string roleId) =>
+        context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationMemberships] ([Id], [OrganisationId], [UserId], [RoleId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({membershipId}, {organisationId}, {userId}, {roleId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """);
 
     [SqlServerFact]
     public async Task RoleCursorUsesSqlServerKeysetOrderingAndBindsFilters()
@@ -213,7 +277,7 @@ public class SqlServerSeedApplicationDataTests
         }
 
         Assert.Equal(1, await reader.RoleClaims.CountAsync(x => x.RoleId == platform.Id && x.MenuId == menu.Id));
-        Assert.Equal(1, await reader.OrganisationRolePermissions.CountAsync(x => x.OrganisationId == organisation.Id
+        Assert.Equal(1, await reader.OrganisationRoleClaims.CountAsync(x => x.OrganisationId == organisation.Id
             && x.RoleId == organisationRole.Id && x.PermissionId == permission.Id));
     }
 
@@ -278,6 +342,250 @@ public class SqlServerSeedApplicationDataTests
         }
     }
 
+
+    [SqlServerTheory]
+    [InlineData(false, false, "unchanged")]
+    [InlineData(false, true, "unchanged")]
+    [InlineData(true, false, "unchanged")]
+    [InlineData(true, true, "unchanged")]
+    [InlineData(false, false, "type first")]
+    [InlineData(false, true, "type first")]
+    [InlineData(true, false, "type first")]
+    [InlineData(true, true, "type first")]
+    [InlineData(false, false, "assignment first")]
+    [InlineData(false, true, "assignment first")]
+    [InlineData(true, false, "assignment first")]
+    [InlineData(true, true, "assignment first")]
+    public Task RoleAssignmentAndTypeChangeCannotCommitIncompatibleScope(bool organisationScope, bool bulk, string commitOrder) =>
+        VerifyRoleAssignmentAndTypeChange(organisationScope, bulk, commitOrder, bulkUpdate: false);
+
+    [SqlServerTheory]
+    [InlineData(false, false, "type first")]
+    [InlineData(false, true, "type first")]
+    [InlineData(true, false, "type first")]
+    [InlineData(true, true, "type first")]
+    [InlineData(false, false, "assignment first")]
+    [InlineData(false, true, "assignment first")]
+    [InlineData(true, false, "assignment first")]
+    [InlineData(true, true, "assignment first")]
+    public Task RoleAssignmentAndBulkTypeChangeCannotCommitIncompatibleScope(bool organisationScope, bool bulk, string commitOrder) =>
+        VerifyRoleAssignmentAndTypeChange(organisationScope, bulk, commitOrder, bulkUpdate: true);
+
+    private async Task VerifyRoleAssignmentAndTypeChange(bool organisationScope, bool bulk, string commitOrder, bool bulkUpdate)
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext reader = database.CreateContext();
+        await reader.Database.MigrateAsync();
+        await SeedApplicationData.EnsurePopulated(reader);
+        long platformId = await reader.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
+        long organisationTypeId = await reader.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.OrganisationCode).Select(x => x.Id).SingleAsync();
+        long userTypeId = await reader.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        long originalTypeId = organisationScope ? organisationTypeId : platformId;
+        long otherTypeId = organisationScope ? platformId : organisationTypeId;
+
+        ApplicationRole role = new() { Name = "Concurrency role", NormalizedName = "CONCURRENCY ROLE", Code = "CONCURRENCY_ROLE", RoleTypeId = originalTypeId };
+        ApplicationUser first = new() { UserName = "scope-first", Email = "scope-first@example.invalid", UserTypeId = userTypeId, SecurityStamp = Guid.NewGuid().ToString() };
+        List<ApplicationUser> users = [first];
+        if (bulk)
+        {
+            users.Add(new ApplicationUser { UserName = "scope-second", Email = "scope-second@example.invalid", UserTypeId = userTypeId, SecurityStamp = Guid.NewGuid().ToString() });
+        }
+
+        Organisation? organisation = organisationScope ? new Organisation { Name = "Scope test" } : null;
+        if (organisation is not null)
+        {
+            reader.Organisations.Add(organisation);
+        }
+
+        reader.Add(role);
+        reader.Users.AddRange(users);
+        await reader.SaveChangesAsync();
+
+        RoleScopeSaveGate gate = new();
+        RoleScopeTransactionObserver contender = new();
+        await using WebApplication app = database.CreateApp(Environments.Production, services =>
+        {
+            IConfiguration settings = new ConfigurationBuilder().Build();
+            services.AddSharedServices(settings).AddApplicationCaching(settings);
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(gate, contender));
+        });
+        await using AsyncServiceScope assignmentScope = app.Services.CreateAsyncScope();
+        await using AsyncServiceScope updateScope = app.Services.CreateAsyncScope();
+        IRoleClaimService assignments = assignmentScope.ServiceProvider.GetRequiredService<IRoleClaimService>();
+        IRoleClaimService roles = updateScope.ServiceProvider.GetRequiredService<IRoleClaimService>();
+
+        async Task<ResultStatus> Assign()
+        {
+            if (bulk)
+            {
+                return (await assignments.AddUsersToRole(new AddUsersToRoleRequest
+                {
+                    RoleId = role.Id, OrganisationId = organisation?.Id, UserIds = users.Select(user => user.Id).ToList()
+                })).Status;
+            }
+
+            return (await assignments.AddUserToRole(new AddUserToRoleRequest
+            {
+                RoleId = role.Id, OrganisationId = organisation?.Id, UserId = first.Id
+            })).Status;
+        }
+
+        Result<UpdateRolesResponse>? bulkResult = null;
+        async Task<ResultStatus> Retype()
+        {
+            UpdateRoleRequest update = new() { RoleId = role.Id, Name = role.Name!, Code = role.Code, RoleTypeId = otherTypeId };
+            if (bulkUpdate)
+            {
+                bulkResult = await roles.UpdateRoles(new UpdateRolesRequest { Roles = [update] });
+                return bulkResult.Status;
+            }
+
+            return (await roles.UpdateRole(update)).Status;
+        }
+
+        ResultStatus assignmentResult;
+        ResultStatus? updateResult = null;
+        if (commitOrder == "unchanged")
+        {
+            assignmentResult = await Assign();
+        }
+        else
+        {
+            bool typeFirst = commitOrder == "type first";
+            NexoraDbContext leaderContext = (typeFirst ? updateScope : assignmentScope).ServiceProvider.GetRequiredService<NexoraDbContext>();
+            if (bulkUpdate)
+            {
+                // Hold the leader after its SQL writes, with its serializable locks still active.
+                contender.CommitContext = leaderContext;
+            }
+            else
+            {
+                gate.Context = leaderContext;
+            }
+
+            Task leaderReady = bulkUpdate ? contender.Committing.Task : gate.Entered.Task;
+            contender.Context = (typeFirst ? assignmentScope : updateScope).ServiceProvider.GetRequiredService<NexoraDbContext>();
+            Task<ResultStatus> leader = typeFirst ? Retype() : Assign();
+            Task<ResultStatus>? follower = null;
+            try
+            {
+                Task firstSignal = await Task.WhenAny(leaderReady, leader).WaitAsync(TimeSpan.FromSeconds(45));
+                Assert.Same(leaderReady, firstSignal);
+
+                if (!bulkUpdate)
+                {
+                    await using NexoraDbContext probe = database.CreateContext();
+                    await using IDbContextTransaction transaction = await probe.Database.BeginTransactionAsync();
+                    string resource = $"Nexora:RoleWrite:{role.Id.ToLowerInvariant()}";
+                    int available = await probe.Database.SqlQuery<int>($"""
+                        SELECT APPLOCK_TEST(N'public', {resource}, N'Exclusive', N'Transaction') AS [Value]
+                        """).SingleAsync();
+                    Assert.Equal(0, available);
+                }
+
+                follower = typeFirst ? Assign() : Retype();
+                Task secondSignal = await Task.WhenAny(contender.Started.Task, follower).WaitAsync(TimeSpan.FromSeconds(45));
+                Assert.Same(contender.Started.Task, secondSignal);
+            }
+            finally
+            {
+                gate.Release.TrySetResult();
+                contender.ReleaseCommit.TrySetResult();
+                await Task.WhenAll(leader, follower ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(45));
+            }
+
+            Assert.Equal(ResultStatus.Success, await leader);
+            assignmentResult = typeFirst ? await follower! : await leader;
+            updateResult = typeFirst ? await leader : await follower!;
+        }
+
+        long storedTypeId = await reader.Roles.Where(x => x.Id == role.Id).Select(x => x.RoleTypeId).SingleAsync();
+        int platformAssignments = await reader.UserRoles.CountAsync(x => x.RoleId == role.Id);
+        int organisationMemberships = await reader.OrganisationMemberships.CountAsync(x => x.RoleId == role.Id);
+        Assert.True((storedTypeId == platformId || platformAssignments == 0) &&
+            (storedTypeId == organisationTypeId || organisationMemberships == 0),
+            $"Commit order: {commitOrder}. Assignment: {assignmentResult}. Role update: {updateResult}. " +
+            $"Stored role scope: {(storedTypeId == platformId ? "Platform" : "Organisation")}. " +
+            $"Platform assignments: {platformAssignments}. Organisation memberships: {organisationMemberships}.");
+
+        if (commitOrder == "type first")
+        {
+            Assert.NotEqual(ResultStatus.Success, assignmentResult);
+            if (bulkUpdate)
+            {
+                Assert.Equal(role.Id, Assert.Single(bulkResult!.Value!.Updated).Id);
+            }
+            Assert.Equal(otherTypeId, storedTypeId);
+            Assert.Equal(0, platformAssignments + organisationMemberships);
+        }
+        else
+        {
+            Assert.Equal(ResultStatus.Success, assignmentResult);
+            Assert.Equal(originalTypeId, storedTypeId);
+            Assert.Equal(organisationScope ? 0 : users.Count, platformAssignments);
+            Assert.Equal(organisationScope ? users.Count : 0, organisationMemberships);
+            if (bulkUpdate)
+            {
+                Assert.Equal(ResultStatus.Success, updateResult);
+                Assert.Empty(bulkResult!.Value!.Updated);
+                Assert.Equal("The role type cannot change while the role has users, organisation memberships or claims.",
+                    Assert.Single(bulkResult.Value.Skipped).Reason);
+            }
+            else if (updateResult.HasValue)
+            {
+                Assert.NotEqual(ResultStatus.Success, updateResult.Value);
+            }
+        }
+    }
+
+    private sealed class RoleScopeSaveGate : SaveChangesInterceptor
+    {
+        public NexoraDbContext? Context { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (ReferenceEquals(Context, eventData.Context) && Entered.TrySetResult())
+            {
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    private sealed class RoleScopeTransactionObserver : DbTransactionInterceptor
+    {
+        public NexoraDbContext? Context { get; set; }
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public NexoraDbContext? CommitContext { get; set; }
+        public TaskCompletionSource Committing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseCommit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            if (ReferenceEquals(CommitContext, eventData.Context) && Committing.TrySetResult())
+            {
+                await ReleaseCommit.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+            }
+
+            return result;
+        }
+
+        public override ValueTask<DbTransaction> TransactionStartedAsync(DbConnection connection, TransactionEndEventData eventData, DbTransaction result,
+            CancellationToken cancellationToken = default)
+        {
+            if (ReferenceEquals(Context, eventData.Context))
+            {
+                Started.TrySetResult();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     [SqlServerFact]
     public async Task ConcurrentOrganisationOwnerDemotionsLeaveOneOwner()
@@ -501,7 +809,7 @@ public class SqlServerSeedApplicationDataTests
     {
         await using SeedDatabase database = new();
         await using WebApplication production = database.CreateApp(Environments.Production,
-            services => services.AddNexoraApi(new ConfigurationBuilder().Build()));
+            services => services.AddNexoraApi(new ConfigurationBuilder().AddInMemoryCollection(JwtTestConfiguration.Values()).Build()));
         ConfigureAccounts(production, $"Aa!9{Guid.NewGuid():N}", Guid.NewGuid().ToString("N")[..1]);
         Assert.True(await production.InitialiseAsync(provisionAdmin: false));
 
@@ -1233,6 +1541,17 @@ public class SqlServerSeedApplicationDataTests
         {
             await using NexoraDbContext context = CreateContext();
             await context.Database.EnsureDeletedAsync();
+        }
+    }
+
+    public sealed class SqlServerTheoryAttribute : TheoryAttribute
+    {
+        public SqlServerTheoryAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SqlServerFactAttribute.ConnectionSetting)))
+            {
+                Skip = $"{SqlServerFactAttribute.ConnectionSetting} is required for isolated SQL Server LocalDB tests.";
+            }
         }
     }
 

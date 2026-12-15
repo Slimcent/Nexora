@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Nexora.Data.Context;
+using Nexora.Data.Extensions;
 using Nexora.Data.Interfaces;
 using Nexora.Data.Repository;
 
@@ -18,6 +19,14 @@ public sealed class UnitOfWork : IUnitOfWork
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
+    }
+
+    public bool UsesSqlServer => _context.Database.IsSqlServer();
+
+    public Task AcquireRoleWriteLockAsync(string roleId, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _context.AcquireApplicationLockAsync($"Nexora:RoleWrite:{roleId.ToLowerInvariant()}", cancellationToken);
     }
 
     public bool HasActiveTransaction => _context.Database.CurrentTransaction is not null;

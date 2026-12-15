@@ -1,3 +1,4 @@
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,7 +20,7 @@ public class ServiceFactoryTests
     [Fact]
     public void ApiRegistersOneFactoryAndResolvesServicesFromItsOwnScope()
     {
-        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(JwtTestConfiguration.Values()).AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Nexora"] = "Server=localhost;Database=NexoraModelTest;Integrated Security=true"
         }).Build();

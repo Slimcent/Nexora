@@ -1197,6 +1197,8 @@ public class RoleClaimServiceTests
     [InlineData("identical absent", ResultStatus.Conflict)]
     [InlineData("already replaced", ResultStatus.Success)]
     [InlineData("both assigned", ResultStatus.Success)]
+    [InlineData("both assigned inactive type", ResultStatus.Success)]
+    [InlineData("both assigned inactive destination", ResultStatus.Conflict)]
     [InlineData("neither assigned", ResultStatus.Conflict)]
     [InlineData("missing user", ResultStatus.NotFound)]
     [InlineData("missing previous", ResultStatus.NotFound)]
@@ -1217,7 +1219,7 @@ public class RoleClaimServiceTests
         RoleResponse created = (await service.CreateRole(NewRole(database, "Replacement", "REPLACEMENT"))).Value!;
         ApplicationRole newRole = await context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Id == created.Id);
         bool assignedOld = scenario is not ("already replaced" or "neither assigned" or "identical absent");
-        bool assignedNew = scenario is "already replaced" or "both assigned";
+        bool assignedNew = scenario is "already replaced" or "both assigned" or "both assigned inactive destination" or "both assigned inactive type";
         if (assignedOld)
         {
             Assert.True((await users.AddToRoleAsync(user, oldRole.Name!)).Succeeded);
@@ -1228,11 +1230,11 @@ public class RoleClaimServiceTests
             Assert.True((await users.AddToRoleAsync(user, newRole.Name!)).Succeeded);
         }
 
-        if (scenario == "inactive role")
+        if (scenario is "inactive role" or "both assigned inactive destination")
         {
             newRole.Active = false;
         }
-        else if (scenario == "inactive type")
+        else if (scenario is "inactive type" or "both assigned inactive type")
         {
             newRole.RoleType.Active = false;
         }
@@ -1250,6 +1252,7 @@ public class RoleClaimServiceTests
             }
         };
 
+        int auditCountBefore = await context.AuditTrails.CountAsync();
         Result<bool> result = await service.RemoveUserFromRole(request);
         Assert.Equal(expected, result.Status);
         Assert.Null(context.Database.CurrentTransaction);
@@ -1264,6 +1267,7 @@ public class RoleClaimServiceTests
         }
         else
         {
+            Assert.Equal(auditCountBefore, await reader.AuditTrails.CountAsync());
             Assert.Equal(assignedOld, roleIds.Contains(oldRole.Id));
             Assert.Equal(assignedNew, roleIds.Contains(newRole.Id));
         }
@@ -1916,10 +1920,10 @@ public class RoleClaimServiceTests
             new MenuClaim { Menu = earlier, RoleTypeId = platform.RoleTypeId, ClaimValue = "scoped" },
             new MenuClaim { Menu = shared, RoleTypeId = platform.RoleTypeId, ClaimValue = "disabled", Active = false },
             new MenuClaim { Menu = disabled, RoleTypeId = platform.RoleTypeId, ClaimValue = "read" },
-            new OrganisationRolePermission { Organisation = first, RoleId = owner.Id, Permission = read },
-            new OrganisationRolePermission { Organisation = first, RoleId = owner.Id, Permission = inactive },
-            new OrganisationRolePermission { Organisation = second, RoleId = owner.Id, Permission = edit },
-            new OrganisationRolePermission { Organisation = disabledOrganisation, RoleId = owner.Id, Permission = read });
+            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = read },
+            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = inactive },
+            new OrganisationRoleClaim { Organisation = second, RoleId = owner.Id, Permission = edit },
+            new OrganisationRoleClaim { Organisation = disabledOrganisation, RoleId = owner.Id, Permission = read });
         context.RoleClaims.AddRange(
             new ApplicationRoleClaim { RoleId = platform.Id, Menu = earlier, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "scoped", Active = true },
             new ApplicationRoleClaim { RoleId = platform.Id, Menu = earlier, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "scoped", Active = true },
@@ -1999,13 +2003,13 @@ public class RoleClaimServiceTests
         Permission inactive = new() { ClaimValue = "inactive", Name = "Inactive", RoleTypeId = owner.RoleTypeId, Active = false };
         Permission wrongType = new() { ClaimValue = "platform", Name = "Platform", RoleTypeId = platformId };
         context.AddRange(
-            new OrganisationUserPermission { OrganisationMembership = firstMembership, Permission = read },
-            new OrganisationUserPermission { OrganisationMembership = secondMembership, Permission = write },
-            new OrganisationUserPermission { OrganisationMembership = previousMembership, Permission = write },
-            new OrganisationUserPermission { OrganisationMembership = firstMembership, Permission = write, Active = false },
-            new OrganisationUserPermission { OrganisationMembership = firstMembership, Permission = inactive },
-            new OrganisationUserPermission { OrganisationMembership = firstMembership, Permission = wrongType },
-            new OrganisationRolePermission { Organisation = first, RoleId = owner.Id, Permission = write },
+            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = read },
+            new OrganisationUserClaim { OrganisationMembership = secondMembership, Permission = write },
+            new OrganisationUserClaim { OrganisationMembership = previousMembership, Permission = write },
+            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = write, Active = false },
+            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = inactive },
+            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = wrongType },
+            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = write },
             new ApplicationUserClaim { UserId = user.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "identity" });
         await context.SaveChangesAsync();
 
@@ -2138,9 +2142,9 @@ public class RoleClaimServiceTests
         string claimType = SeedingConstants.Administration.ClaimType;
         if (organisationRole)
         {
-            setup.OrganisationRolePermissions.AddRange(
-                new OrganisationRolePermission { Organisation = organisation, RoleId = role.Id, Permission = read, Active = false },
-                new OrganisationRolePermission { Organisation = other, RoleId = role.Id, Permission = read, Active = false });
+            setup.OrganisationRoleClaims.AddRange(
+                new OrganisationRoleClaim { Organisation = organisation, RoleId = role.Id, Permission = read, Active = false },
+                new OrganisationRoleClaim { Organisation = other, RoleId = role.Id, Permission = read, Active = false });
         }
         else
         {
@@ -2175,7 +2179,7 @@ public class RoleClaimServiceTests
         await using NexoraDbContext reader = database.CreateContext();
         if (organisationRole)
         {
-            List<OrganisationRolePermission> grants = await reader.OrganisationRolePermissions.AsNoTracking().ToListAsync();
+            List<OrganisationRoleClaim> grants = await reader.OrganisationRoleClaims.AsNoTracking().ToListAsync();
             Assert.Equal(rejectCommit ? 2 : 3, grants.Count);
             Assert.False(Assert.Single(grants, x => x.OrganisationId == other.Id).Active);
             Assert.Equal(!rejectCommit, Assert.Single(grants, x => x.OrganisationId == organisation.Id && x.PermissionId == read.Id).Active);
@@ -2216,9 +2220,9 @@ public class RoleClaimServiceTests
         if (organisationScope)
         {
             OrganisationMembership membership = new() { Organisation = organisation, UserId = user.Id, RoleId = role.Id };
-            context.OrganisationUserPermissions.Add(new OrganisationUserPermission { OrganisationMembership = membership, Permission = permissions[10] });
-            context.OrganisationRolePermissions.AddRange(permissions.Take(10).Select(x =>
-                new OrganisationRolePermission { Organisation = organisation, RoleId = role.Id, Permission = x }));
+            context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = membership, Permission = permissions[10] });
+            context.OrganisationRoleClaims.AddRange(permissions.Take(10).Select(x =>
+                new OrganisationRoleClaim { Organisation = organisation, RoleId = role.Id, Permission = x }));
         }
         else
         {
@@ -2255,7 +2259,7 @@ public class RoleClaimServiceTests
         Assert.True((await service.UpdateUserClaims(replace)).IsSuccess);
         Assert.Empty((await service.GetUserClaims(direct)).Value!);
         Assert.Equal(other.Id, (await context.UserClaimBlacklist.AsNoTracking().SingleAsync()).OrganisationId);
-        Assert.Equal(10, organisationScope ? await context.OrganisationRolePermissions.CountAsync() : await context.RoleClaims.CountAsync(x => x.RoleId == role.Id));
+        Assert.Equal(10, organisationScope ? await context.OrganisationRoleClaims.CountAsync() : await context.RoleClaims.CountAsync(x => x.RoleId == role.Id));
 
         UpdateClaimsRequest add = new() { UserId = user.Id, OrganisationId = organisationId,
             Menus = [new MenuClaimRequest { MenuId = menu.Id, Claims = ["extra"] }] };
@@ -2390,7 +2394,7 @@ public class RoleClaimServiceTests
         Assert.Equal(expectedRoleTypeQueries, observer.Queries.Count(sql => sql.Contains("FROM \"RoleTypes\"", StringComparison.Ordinal)));
         Assert.Equal(status, result.Status);
         Assert.Equal(message.Replace("{menu}", request.Menus[0].MenuId), result.Error);
-        Assert.Empty(await context.OrganisationRolePermissions.ToListAsync());
+        Assert.Empty(await context.OrganisationRoleClaims.ToListAsync());
         Assert.Empty(await context.RoleClaims.ToListAsync());
     }
 

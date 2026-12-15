@@ -390,7 +390,7 @@ Transaction coordination also accounts for subscription changes that affect the 
 
 ## 9. Security Architecture
 
-The security design combines runtime authentication, organisation-scoped authorisation and subscription entitlements. Runtime authentication and caller authorisation remain planned.
+The security design combines JWT bearer authentication, endpoint authorisation and subscription entitlements. Shared role and claim endpoints require the applicable Platform or Organisation permission.
 
 Authentication establishes user identity. Membership and permission validation determine access to organisation resources.
 
@@ -398,15 +398,22 @@ Subscription entitlements determine whether a feature is available under the org
 
 Public QR redirects do not require authentication. Redirect resolution validates the public code, QR status and configured website.
 
-Implemented claim and membership operations scope persistence to the selected organisation. These data checks do not authenticate callers or authorise them to administer the selected organisation.
+The authorisation handler evaluates the caller's role claims, direct claims, selected Organisation membership and applicable blacklist entries. Platform claims must use the permission claim type. Claim and membership services also scope persistence to the requested Organisation.
 
 `GetRouteNames()` reads operation IDs from the configured OpenAPI document. Route-name retrieval is read-only. The permission catalogue is stored independently in `Permissions`, and startup does not import endpoint names into it.
 
 Organisation role permissions are scoped by organisation and role. Direct member permissions remain scoped by membership. Role claim retrieval groups assigned claims by matching active menu associations within the selected role type and organisation scope.
 
+### Known limitations
+
+- Authorisation reflects the authority observed during the request's authorisation stage. Revocation after that stage is not guaranteed to cancel an already-authorised write.
+- When a caller owns the transaction for `UpdateRole`, cache invalidation can occur before the caller commits. The current production call path uses a service-owned transaction.
+
 ## 10. Testing Architecture
 
 Shared integration tests mirror the components in `Nexora.Data`. Claims-extension and pagination unit tests are grouped separately under `Unit/Models` in the shared project. QRManager and SubscriptionManagement retain their respective unit and integration test projects.
+
+Eight legacy `RoleClaimServiceTests` cases remain skipped because their compiled implementations are placeholders.
 
 ```mermaid
 flowchart TB
