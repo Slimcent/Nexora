@@ -42,8 +42,8 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<OrganisationInvitation> OrganisationInvitations => Set<OrganisationInvitation>();
     public DbSet<OrganisationMembership> OrganisationMemberships => Set<OrganisationMembership>();
     public DbSet<Permission> Permissions => Set<Permission>();
-    public DbSet<OrganisationRolePermission> OrganisationRolePermissions => Set<OrganisationRolePermission>();
-    public DbSet<OrganisationUserPermission> OrganisationUserPermissions => Set<OrganisationUserPermission>();
+    public DbSet<OrganisationRoleClaim> OrganisationRoleClaims => Set<OrganisationRoleClaim>();
+    public DbSet<OrganisationUserClaim> OrganisationUserClaims => Set<OrganisationUserClaim>();
     public DbSet<Plan> Plans => Set<Plan>();
     public DbSet<Feature> Features => Set<Feature>();
     public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();

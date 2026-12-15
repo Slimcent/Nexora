@@ -25,12 +25,12 @@ public static class PermissionConstants
         public const string GetAllClaims = "get-all-claims";
         public const string GetAllPermissions = "get-all-permissions";
         public const string GetRouteNames = "get-route-names";
-        public const string AddMenu = "add-menu";
+        public const string AddMenu = "create-menu";
         public const string UpdateMenu = "update-menu";
         public const string ActivationToggleMenu = "activation-toggle-menu";
         public const string GetMenu = "get-menu";
         public const string DeleteMenu = "delete-menu";
-        public const string AddMenuClaim = "add-menu-claim";
+        public const string AddMenuClaim = "add-claims-to-menu";
         public const string DeleteMenuClaim = "delete-menu-claim";
         public const string ActivationToggleMenuClaim = "activation-toggle-menu-claim";
         public const string GetPagedMenuClaims = "get-paged-menu-claims";

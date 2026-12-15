@@ -69,12 +69,22 @@ public class NexoraDbContextModelTests
             Assert.Equal("datetime2", lookup.FindProperty(nameof(ITracker.UpdatedAt))!.GetColumnType());
         });
 
-        IEntityType organisationGrant = model.FindEntityType(typeof(OrganisationRolePermission))!;
-        Assert.Equal(nameof(OrganisationRolePermission.Id), Assert.Single(organisationGrant.FindPrimaryKey()!.Properties).Name);
+        IEntityType organisationGrant = model.FindEntityType(typeof(OrganisationRoleClaim))!;
+        Assert.Equal(nameof(OrganisationRoleClaim.Id), Assert.Single(organisationGrant.FindPrimaryKey()!.Properties).Name);
         Assert.Contains(organisationGrant.GetIndexes(), x => x.IsUnique
             && x.Properties.Select(property => property.Name).SequenceEqual(["OrganisationId", "RoleId", "PermissionId"]));
         Assert.Equal(3, organisationGrant.GetForeignKeys().Count());
         Assert.All(organisationGrant.GetForeignKeys(), x => Assert.Equal(DeleteBehavior.Restrict, x.DeleteBehavior));
+
+        Assert.Equal("OrganisationRoleClaims", organisationGrant.GetTableName());
+        IEntityType directClaim = model.FindEntityType(typeof(OrganisationUserClaim))!;
+        Assert.Equal("OrganisationUserClaims", directClaim.GetTableName());
+        Assert.Equal(nameof(OrganisationUserClaim.Id), Assert.Single(directClaim.FindPrimaryKey()!.Properties).Name);
+        Assert.Contains(directClaim.GetIndexes(), x => x.IsUnique
+            && x.Properties.Select(property => property.Name).SequenceEqual(["OrganisationMembershipId", "PermissionId"]));
+        Assert.Collection(directClaim.GetForeignKeys().OrderBy(x => x.Properties[0].Name),
+            x => Assert.Equal((typeof(OrganisationMembership), DeleteBehavior.Cascade), (x.PrincipalEntityType.ClrType, x.DeleteBehavior)),
+            x => Assert.Equal((typeof(Permission), DeleteBehavior.Restrict), (x.PrincipalEntityType.ClrType, x.DeleteBehavior)));
 
         IEntityType invitation = model.FindEntityType(typeof(OrganisationInvitation))!;
         Assert.Equal("binary(32)", invitation.FindProperty(nameof(OrganisationInvitation.TokenHash))!.GetColumnType());
@@ -111,7 +121,9 @@ public class NexoraDbContextModelTests
             migration => Assert.Equal("20261211123732_DecoupleMenuClaimAssociations", migration),
             migration => Assert.Equal("20261211135026_RenamePermissionClaimValueAndKeyOrganisationRolePermissions", migration),
             migration => Assert.Equal("20261213004052_ScopeUserClaimBlacklistAndKeyDirectPermissions", migration),
-            migration => Assert.EndsWith("_AddPlanEntitlementId", migration, StringComparison.Ordinal));
+            migration => Assert.EndsWith("_AddPlanEntitlementId", migration, StringComparison.Ordinal),
+            migration => Assert.EndsWith("_RenameOrganisationPermissionTables", migration, StringComparison.Ordinal),
+            migration => Assert.Equal("20261215010246_AddOrganisationMembershipIsCurrent", migration));
         Assert.False(context.Database.HasPendingModelChanges());
 
         string script = context.GetService<IMigrator>().GenerateScript();

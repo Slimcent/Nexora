@@ -4,6 +4,7 @@ using AutoMapper;
 using Microsoft.AspNetCore.DataProtection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -40,12 +41,13 @@ public class RoleClaimService : IRoleClaimService
     private readonly IRepository<Menu> _menuRepo;
     private readonly IRepository<ApplicationRoleClaim> _roleClaimRepo;
     private readonly IRepository<UserClaimBlacklist> _userClaimBlacklistRepo;
-    private readonly IRepository<OrganisationRolePermission> _organisationRolePermissionRepo;
-    private readonly IRepository<OrganisationUserPermission> _organisationUserPermissionRepo;
+    private readonly IRepository<OrganisationRoleClaim> _organisationRolePermissionRepo;
+    private readonly IRepository<OrganisationUserClaim> _organisationUserPermissionRepo;
     private readonly IRepository<OrganisationMembership> _membershipRepo;
     private readonly IDataProtector _roleCursorProtector;
     private readonly IServiceFactory _serviceFactory;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ILogger<RoleClaimService> _logger;
     private readonly ICacheService _cacheService;
 
@@ -55,6 +57,7 @@ public class RoleClaimService : IRoleClaimService
         _roleManager = serviceFactory.GetService<RoleManager<ApplicationRole>>();
         _mapper = serviceFactory.GetService<IMapper>();
         _unitOfWork = serviceFactory.GetService<IUnitOfWork>();
+        _httpContextAccessor = serviceFactory.GetService<IHttpContextAccessor>();
         _roleRepo = _unitOfWork.GetRepository<ApplicationRole>();
         _userRoleRepo = _unitOfWork.GetRepository<ApplicationUserRole>();
         _userClaimRepo = _unitOfWork.GetRepository<ApplicationUserClaim>();
@@ -62,8 +65,8 @@ public class RoleClaimService : IRoleClaimService
         _organisationRepo = _unitOfWork.GetRepository<Organisation>();
         _menuRepo = _unitOfWork.GetRepository<Menu>();
         _roleClaimRepo = _unitOfWork.GetRepository<ApplicationRoleClaim>();
-        _organisationRolePermissionRepo = _unitOfWork.GetRepository<OrganisationRolePermission>();
-        _organisationUserPermissionRepo = _unitOfWork.GetRepository<OrganisationUserPermission>();
+        _organisationRolePermissionRepo = _unitOfWork.GetRepository<OrganisationRoleClaim>();
+        _organisationUserPermissionRepo = _unitOfWork.GetRepository<OrganisationUserClaim>();
         _membershipRepo = _unitOfWork.GetRepository<OrganisationMembership>();
         _logger = serviceFactory.GetService<ILogger<RoleClaimService>>();
         _cacheService = serviceFactory.GetService<ICacheService>();
@@ -297,76 +300,82 @@ public class RoleClaimService : IRoleClaimService
     {
         _logger.LogInformation("Role update requested for {RoleId}.", request.RoleId);
 
-        ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == request.RoleId, tracking: true);
-        if (role is null)
+        Result<RoleResponse> result = await WithRoleWriteLock(request.RoleId, async () =>
         {
-            return Result<RoleResponse>.NotFound("The role does not exist.");
-        }
+            ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == request.RoleId, tracking: true);
+            if (role is null)
+            {
+                return Result<RoleResponse>.NotFound("The role does not exist.");
+            }
 
-        NormalizedRole details = NormalizeRole(request);
+            NormalizedRole details = NormalizeRole(request);
 
-        if (role.IsSystemDefined || IsReservedRole(role.Name ?? string.Empty, role.Code) || IsReservedRole(details.Name, details.Code))
-        {
-            return Result<RoleResponse>.Forbidden("The role or requested name or code is reserved.");
-        }
+            if (role.IsSystemDefined || IsReservedRole(role.Name ?? string.Empty, role.Code) || IsReservedRole(details.Name, details.Code))
+            {
+                return Result<RoleResponse>.Forbidden("The role or requested name or code is reserved.");
+            }
 
-        if (await _roleRepo.AnyAsync(x => x.Id != role.Id && (x.NormalizedName == details.NormalizedName || x.Code == details.Code)))
-        {
-            return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
-        }
+            if (await _roleRepo.AnyAsync(x => x.Id != role.Id && (x.NormalizedName == details.NormalizedName || x.Code == details.Code)))
+            {
+                return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
+            }
 
-        RoleType? roleType = await _unitOfWork.GetRepository<RoleType>().GetSingleByAsync(x => x.Id == request.RoleTypeId, tracking: true);
-        string? roleTypeError = GetRoleTypeError(request.RoleTypeId, roleType);
-        if (roleTypeError is not null)
-        {
-            return Result<RoleResponse>.ValidationError(roleTypeError);
-        }
+            RoleType? roleType = await _unitOfWork.GetRepository<RoleType>().GetSingleByAsync(x => x.Id == request.RoleTypeId, tracking: true);
+            string? roleTypeError = GetRoleTypeError(request.RoleTypeId, roleType);
+            if (roleTypeError is not null)
+            {
+                return Result<RoleResponse>.ValidationError(roleTypeError);
+            }
 
-        if (role.RoleTypeId != roleType!.Id && await GetDependentRoleIds([role.Id]).AnyAsync())
-        {
-            return Result<RoleResponse>.Conflict("The role type cannot change while the role has users, organisation memberships or claims.");
-        }
+            if (role.RoleTypeId != roleType!.Id && await GetDependentRoleIds([role.Id]).AnyAsync())
+            {
+                return Result<RoleResponse>.Conflict("The role type cannot change while the role has users, organisation memberships or claims.");
+            }
 
-        ApplyRoleUpdate(role, request, details, roleType);
+            ApplyRoleUpdate(role, request, details, roleType);
 
-        try
-        {
-            IdentityResult update = await _roleManager.UpdateAsync(role);
-            if (!update.Succeeded)
+            try
+            {
+                IdentityResult update = await _roleManager.UpdateAsync(role);
+                if (!update.Succeeded)
+                {
+                    _unitOfWork.DiscardChanges();
+                    _logger.LogWarning("Identity rejected the update of role {RoleId}.", request.RoleId);
+                    if (update.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
+                    {
+                        return Result<RoleResponse>.Conflict("The role changed during the update.");
+                    }
+
+                    if (update.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.DuplicateRoleName)))
+                    {
+                        return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
+                    }
+
+                    return Result<RoleResponse>.ValidationError("Role update failed.",
+                        new Dictionary<string, string[]> { ["Role"] = update.Errors.Select(x => x.Description).ToArray() });
+                }
+            }
+            catch (DbUpdateConcurrencyException)
             {
                 _unitOfWork.DiscardChanges();
-                _logger.LogWarning("Identity rejected the update of role {RoleId}.", request.RoleId);
-                if (update.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
-                {
-                    return Result<RoleResponse>.Conflict("The role changed during the update.");
-                }
-
-                if (update.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.DuplicateRoleName)))
-                {
-                    return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
-                }
-
-                return Result<RoleResponse>.ValidationError("Role update failed.",
-                    new Dictionary<string, string[]> { ["Role"] = update.Errors.Select(x => x.Description).ToArray() });
+                return Result<RoleResponse>.Conflict("The role changed during the update.");
             }
-        }
-        catch (DbUpdateConcurrencyException)
+            catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
+            {
+                _unitOfWork.DiscardChanges();
+                return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
+            }
+
+            return Result<RoleResponse>.Success(_mapper.Map<RoleResponse>(role));
+        });
+
+        if (result.IsSuccess && result.Value is RoleResponse response)
         {
-            _unitOfWork.DiscardChanges();
-            return Result<RoleResponse>.Conflict("The role changed during the update.");
-        }
-        catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
-        {
-            _unitOfWork.DiscardChanges();
-            return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
+            await _cacheService.RemoveByTag(CacheTags.Roles);
+            _logger.LogInformation("Updated role {RoleId}.", response.Id);
         }
 
-        RoleResponse response = _mapper.Map<RoleResponse>(role);
-        await _cacheService.RemoveByTag(CacheTags.Roles);
-
-        _logger.LogInformation("Updated role {RoleId}.", role.Id);
-
-        return Result<RoleResponse>.Success(response);
+        return result;
     }
 
     public async Task<Result<UpdateRolesResponse>> UpdateRoles(UpdateRolesRequest request)
@@ -841,115 +850,118 @@ public class RoleClaimService : IRoleClaimService
 
     public async Task<Result<bool>> AddUserToRole(AddUserToRoleRequest request)
     {
-        ApplicationUser? user = await _userManager.FindByIdAsync(request.UserId.ToLowerInvariant());
-        if (user is null)
+        return await WithRoleWriteLock(request.RoleId, async () =>
         {
-            return Result<bool>.NotFound("The user does not exist.");
-        }
-
-        string roleId = request.RoleId.ToLowerInvariant();
-        ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == roleId, include: query => query.Include(x => x.RoleType));
-        if (role is null)
-        {
-            return Result<bool>.NotFound("The role does not exist.");
-        }
-
-        if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
-        {
-            if (string.IsNullOrWhiteSpace(request.OrganisationId))
+            ApplicationUser? user = await _userManager.FindByIdAsync(request.UserId.ToLowerInvariant());
+            if (user is null)
             {
-                return Result<bool>.ValidationError("An organisation ID is required for organisation roles.");
+                return Result<bool>.NotFound("The user does not exist.");
             }
 
-            string organisationId = request.OrganisationId.ToLowerInvariant();
-            if (!await _organisationRepo.AnyAsync(x => x.Id == organisationId))
+            string roleId = request.RoleId.ToLowerInvariant();
+            ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == roleId, include: query => query.Include(x => x.RoleType));
+            if (role is null)
             {
-                return Result<bool>.NotFound("The organisation does not exist.");
+                return Result<bool>.NotFound("The role does not exist.");
             }
 
-            return await AssignMembership();
-
-            async Task<Result<bool>> AssignMembership()
+            if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
             {
-                OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.OrganisationId == organisationId && x.UserId == user.Id,
-                    orderBy: query => query.OrderByDescending(x => x.Active).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id),
-                    include: query => query.Include(x => x.Role), tracking: true);
-                if (membership is { Active: true } && membership.RoleId == role.Id)
+                if (string.IsNullOrWhiteSpace(request.OrganisationId))
+                {
+                    return Result<bool>.ValidationError("An organisation ID is required for organisation roles.");
+                }
+
+                string organisationId = request.OrganisationId.ToLowerInvariant();
+                if (!await _organisationRepo.AnyAsync(x => x.Id == organisationId))
+                {
+                    return Result<bool>.NotFound("The organisation does not exist.");
+                }
+
+                return await AssignMembership();
+
+                async Task<Result<bool>> AssignMembership()
+                {
+                    OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.OrganisationId == organisationId && x.UserId == user.Id,
+                        orderBy: query => query.OrderByDescending(x => x.Active).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id),
+                        include: query => query.Include(x => x.Role), tracking: true);
+                    if (membership is { Active: true } && membership.RoleId == role.Id)
+                    {
+                        return Result<bool>.Success(true);
+                    }
+
+                    if (!role.Active || !role.RoleType.Active)
+                    {
+                        return Result<bool>.Conflict("The role and its role type must both be active.");
+                    }
+
+                    bool replacingOwner = membership is { Active: true } && membership.Role.Code == SeedingConstants.Roles.OwnerCode && role.Code != SeedingConstants.Roles.OwnerCode;
+                    if (replacingOwner && !_unitOfWork.HasActiveTransaction)
+                    {
+                        return await AssignWithinTransaction(AssignMembership);
+                    }
+
+                    if (replacingOwner && !await CanReplaceOwners(organisationId, 1))
+                    {
+                        return Result<bool>.Conflict("Owner replacement requires a serializable transaction and at least one remaining active Owner.");
+                    }
+
+                    if (membership is null)
+                    {
+                        await _membershipRepo.AddAsync(new OrganisationMembership { OrganisationId = organisationId, UserId = user.Id, RoleId = role.Id });
+                    }
+                    else
+                    {
+                        membership.RoleId = role.Id;
+                        membership.Active = true;
+                        await _membershipRepo.UpdateAsync(membership);
+                    }
+
+                    _logger.LogInformation("Saved organisation role {RoleId} for user {UserId} in organisation {OrganisationId}.", role.Id, user.Id, organisationId);
+                    return Result<bool>.Success(true);
+                }
+            }
+
+
+            if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
+            {
+                return Result<bool>.ValidationError("Platform assignments require a platform role without an organisation ID.");
+            }
+
+            if (string.IsNullOrWhiteSpace(role.Name))
+            {
+                return Result<bool>.Conflict("The role has no name for Identity assignment.");
+            }
+
+            if (await _userManager.IsInRoleAsync(user, role.Name))
+            {
+                return Result<bool>.Success(true);
+            }
+
+            if (!role.Active || !role.RoleType.Active)
+            {
+                return Result<bool>.Conflict("The role and its role type must both be active.");
+            }
+
+            IdentityResult assignment = await _userManager.AddToRoleAsync(user, role.Name);
+            if (!assignment.Succeeded)
+            {
+                if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.UserAlreadyInRole)))
                 {
                     return Result<bool>.Success(true);
                 }
 
-                if (!role.Active || !role.RoleType.Active)
+                if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
                 {
-                    return Result<bool>.Conflict("The role and its role type must both be active.");
+                    return Result<bool>.Conflict("The user changed during role assignment.");
                 }
 
-                bool replacingOwner = membership is { Active: true } && membership.Role.Code == SeedingConstants.Roles.OwnerCode && role.Code != SeedingConstants.Roles.OwnerCode;
-                if (replacingOwner && !_unitOfWork.HasActiveTransaction)
-                {
-                    return await AssignWithinTransaction(AssignMembership);
-                }
-
-                if (replacingOwner && !await CanReplaceOwners(organisationId, 1))
-                {
-                    return Result<bool>.Conflict("Owner replacement requires a serializable transaction and at least one remaining active Owner.");
-                }
-
-                if (membership is null)
-                {
-                    await _membershipRepo.AddAsync(new OrganisationMembership { OrganisationId = organisationId, UserId = user.Id, RoleId = role.Id });
-                }
-                else
-                {
-                    membership.RoleId = role.Id;
-                    membership.Active = true;
-                    await _membershipRepo.UpdateAsync(membership);
-                }
-
-                _logger.LogInformation("Saved organisation role {RoleId} for user {UserId} in organisation {OrganisationId}.", role.Id, user.Id, organisationId);
-                return Result<bool>.Success(true);
+                return Result<bool>.ValidationError("Role assignment failed.", new Dictionary<string, string[]> { ["Role"] = assignment.Errors.Select(x => x.Description).ToArray() });
             }
-        }
 
-
-        if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
-        {
-            return Result<bool>.ValidationError("Platform assignments require a platform role without an organisation ID.");
-        }
-
-        if (string.IsNullOrWhiteSpace(role.Name))
-        {
-            return Result<bool>.Conflict("The role has no name for Identity assignment.");
-        }
-
-        if (await _userManager.IsInRoleAsync(user, role.Name))
-        {
+            _logger.LogInformation("Saved assignment of role {RoleId} to user {UserId}.", role.Id, user.Id);
             return Result<bool>.Success(true);
-        }
-
-        if (!role.Active || !role.RoleType.Active)
-        {
-            return Result<bool>.Conflict("The role and its role type must both be active.");
-        }
-
-        IdentityResult assignment = await _userManager.AddToRoleAsync(user, role.Name);
-        if (!assignment.Succeeded)
-        {
-            if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.UserAlreadyInRole)))
-            {
-                return Result<bool>.Success(true);
-            }
-
-            if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
-            {
-                return Result<bool>.Conflict("The user changed during role assignment.");
-            }
-
-            return Result<bool>.ValidationError("Role assignment failed.", new Dictionary<string, string[]> { ["Role"] = assignment.Errors.Select(x => x.Description).ToArray() });
-        }
-
-        _logger.LogInformation("Saved assignment of role {RoleId} to user {UserId}.", role.Id, user.Id);
-        return Result<bool>.Success(true);
+        });
     }
 
 
@@ -960,85 +972,88 @@ public class RoleClaimService : IRoleClaimService
             return Result<AddUsersToRoleResponse>.ValidationError("At least one user ID is required.");
         }
 
-        string roleId = request.RoleId.ToLowerInvariant();
-        ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == roleId, include: query => query.Include(x => x.RoleType));
-        if (role is null)
+        return await WithRoleWriteLock(request.RoleId, async () =>
         {
-            return Result<AddUsersToRoleResponse>.NotFound("The role does not exist.");
-        }
-
-        if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
-        {
-            return await AddOrganisationRoles(request, role);
-        }
-
-        if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
-        {
-            return Result<AddUsersToRoleResponse>.ValidationError("Platform assignments require a platform role without an organisation ID.");
-        }
-
-        if (string.IsNullOrWhiteSpace(role.Name))
-        {
-            return Result<AddUsersToRoleResponse>.Conflict("The role has no name for Identity assignment.");
-        }
-
-        string[] userIds = request.UserIds.Select(x => x.ToLowerInvariant()).Distinct().ToArray();
-        List<string> foundUserIds = await _userManager.Users.Where(x => userIds.Contains(x.Id)).Select(x => x.Id).ToListAsync();
-        Dictionary<string, string> storedUserIds = foundUserIds.ToDictionary(x => x, StringComparer.OrdinalIgnoreCase);
-        IQueryable<ApplicationUserRole> existingAssignments = _userRoleRepo.GetQueryable(x => x.RoleId == role.Id && userIds.Contains(x.UserId));
-        HashSet<string> assignedUserIds = new(await existingAssignments.Select(x => x.UserId).ToListAsync(), StringComparer.OrdinalIgnoreCase);
-
-        HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
-        List<ApplicationUserRole> newAssignments = [];
-        List<string> alreadyAssignedUserIds = [];
-        List<SkippedUserResponse> skipped = [];
-
-        foreach (string userId in request.UserIds)
-        {
-            bool duplicateUserId = !processedUserIds.Add(userId);
-            if (duplicateUserId)
+            string roleId = request.RoleId.ToLowerInvariant();
+            ApplicationRole? role = await _roleRepo.GetSingleByAsync(x => x.Id == roleId, include: query => query.Include(x => x.RoleType));
+            if (role is null)
             {
-                skipped.Add(new SkippedUserResponse { UserId = userId, Reason = "The user ID is repeated in the request." });
-                continue;
+                return Result<AddUsersToRoleResponse>.NotFound("The role does not exist.");
             }
 
-            if (!storedUserIds.TryGetValue(userId, out string? storedUserId))
+            if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
             {
-                skipped.Add(new SkippedUserResponse { UserId = userId, Reason = "The user does not exist." });
-                continue;
+                return await AddOrganisationRoles(request, role);
             }
 
-            if (assignedUserIds.Contains(storedUserId))
+            if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
             {
-                alreadyAssignedUserIds.Add(storedUserId);
-                continue;
+                return Result<AddUsersToRoleResponse>.ValidationError("Platform assignments require a platform role without an organisation ID.");
             }
 
-            newAssignments.Add(new ApplicationUserRole { UserId = storedUserId, RoleId = role.Id, Active = true });
-        }
-
-        if (newAssignments.Count > 0)
-        {
-            if (!role.Active || !role.RoleType.Active)
+            if (string.IsNullOrWhiteSpace(role.Name))
             {
-                return Result<AddUsersToRoleResponse>.Conflict("The role and its role type must both be active.");
+                return Result<AddUsersToRoleResponse>.Conflict("The role has no name for Identity assignment.");
             }
 
-            try
-            {
-                await _userRoleRepo.AddRangeAsync(newAssignments);
-            }
-            catch (DbUpdateException)
-            {
-                _logger.LogWarning("A database write conflicted with the bulk assignment for role {RoleId}.", role.Id);
-                return Result<AddUsersToRoleResponse>.Conflict("The role assignments could not be saved.");
-            }
-        }
+            string[] userIds = request.UserIds.Select(x => x.ToLowerInvariant()).Distinct().ToArray();
+            List<string> foundUserIds = await _userManager.Users.Where(x => userIds.Contains(x.Id)).Select(x => x.Id).ToListAsync();
+            Dictionary<string, string> storedUserIds = foundUserIds.ToDictionary(x => x, StringComparer.OrdinalIgnoreCase);
+            IQueryable<ApplicationUserRole> existingAssignments = _userRoleRepo.GetQueryable(x => x.RoleId == role.Id && userIds.Contains(x.UserId));
+            HashSet<string> assignedUserIds = new(await existingAssignments.Select(x => x.UserId).ToListAsync(), StringComparer.OrdinalIgnoreCase);
 
-        List<string> addedUserIds = newAssignments.Select(x => x.UserId).ToList();
-        _logger.LogInformation("Saved {AddedCount} assignments for role {RoleId}; {AlreadyAssignedCount} already existed and {SkippedCount} were skipped.",
-            addedUserIds.Count, role.Id, alreadyAssignedUserIds.Count, skipped.Count);
-        return Result<AddUsersToRoleResponse>.Success(new AddUsersToRoleResponse { AddedUserIds = addedUserIds, AlreadyAssignedUserIds = alreadyAssignedUserIds, Skipped = skipped });
+            HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
+            List<ApplicationUserRole> newAssignments = [];
+            List<string> alreadyAssignedUserIds = [];
+            List<SkippedUserResponse> skipped = [];
+
+            foreach (string userId in request.UserIds)
+            {
+                bool duplicateUserId = !processedUserIds.Add(userId);
+                if (duplicateUserId)
+                {
+                    skipped.Add(new SkippedUserResponse { UserId = userId, Reason = "The user ID is repeated in the request." });
+                    continue;
+                }
+
+                if (!storedUserIds.TryGetValue(userId, out string? storedUserId))
+                {
+                    skipped.Add(new SkippedUserResponse { UserId = userId, Reason = "The user does not exist." });
+                    continue;
+                }
+
+                if (assignedUserIds.Contains(storedUserId))
+                {
+                    alreadyAssignedUserIds.Add(storedUserId);
+                    continue;
+                }
+
+                newAssignments.Add(new ApplicationUserRole { UserId = storedUserId, RoleId = role.Id, Active = true });
+            }
+
+            if (newAssignments.Count > 0)
+            {
+                if (!role.Active || !role.RoleType.Active)
+                {
+                    return Result<AddUsersToRoleResponse>.Conflict("The role and its role type must both be active.");
+                }
+
+                try
+                {
+                    await _userRoleRepo.AddRangeAsync(newAssignments);
+                }
+                catch (DbUpdateException)
+                {
+                    _logger.LogWarning("A database write conflicted with the bulk assignment for role {RoleId}.", role.Id);
+                    return Result<AddUsersToRoleResponse>.Conflict("The role assignments could not be saved.");
+                }
+            }
+
+            List<string> addedUserIds = newAssignments.Select(x => x.UserId).ToList();
+            _logger.LogInformation("Saved {AddedCount} assignments for role {RoleId}; {AlreadyAssignedCount} already existed and {SkippedCount} were skipped.",
+                addedUserIds.Count, role.Id, alreadyAssignedUserIds.Count, skipped.Count);
+            return Result<AddUsersToRoleResponse>.Success(new AddUsersToRoleResponse { AddedUserIds = addedUserIds, AlreadyAssignedUserIds = alreadyAssignedUserIds, Skipped = skipped });
+        });
     }
 
 
@@ -1136,7 +1151,7 @@ public class RoleClaimService : IRoleClaimService
                 return hasNewRole ? Result<bool>.Success(true) : Result<bool>.Conflict("The user has neither the previous role nor the replacement role.");
             }
 
-            if (!hasNewRole && (!newRole.Active || !newRole.RoleType.Active))
+            if (!newRole.Active || (!hasNewRole && !newRole.RoleType.Active))
             {
                 return Result<bool>.Conflict("The replacement role and its role type must both be active.");
             }
@@ -1608,7 +1623,7 @@ public class RoleClaimService : IRoleClaimService
             return Result<List<string>>.ValidationError("The organisation membership is inactive.");
         }
 
-        List<string> permissions = await _unitOfWork.GetRepository<OrganisationUserPermission>().GetQueryable(x => x.Active
+        List<string> permissions = await _unitOfWork.GetRepository<OrganisationUserClaim>().GetQueryable(x => x.Active
             && x.OrganisationMembershipId == membership.Id && x.OrganisationMembership.Active
             && x.OrganisationMembership.OrganisationId == organisationId && x.OrganisationMembership.UserId == user.Id
             && x.Permission.Active && x.Permission.RoleTypeId == roleType.Id)
@@ -2142,13 +2157,13 @@ public class RoleClaimService : IRoleClaimService
                 List<ApplicationUserClaim> claimsToAdd = [];
                 List<ApplicationUserClaim> claimsToUpdate = [];
 
-                List<OrganisationUserPermission> permissionsToAdd = [];
-                List<OrganisationUserPermission> permissionsToUpdate = [];
+                List<OrganisationUserClaim> permissionsToAdd = [];
+                List<OrganisationUserClaim> permissionsToUpdate = [];
 
                 if (isOrganisation)
                 {
                     // Get existing user permissions for this Organisation membership.
-                    List<OrganisationUserPermission> existingUserPermissions = await _organisationUserPermissionRepo.GetQueryable(x =>
+                    List<OrganisationUserClaim> existingUserPermissions = await _organisationUserPermissionRepo.GetQueryable(x =>
                         x.OrganisationMembershipId == organisationMembershipId, tracking: true).ToListAsync();
 
                     // Get the Organisation permission catalogue.
@@ -2173,11 +2188,11 @@ public class RoleClaimService : IRoleClaimService
                         }
 
                         // Check whether the user already has this permission.
-                        OrganisationUserPermission? existing = existingUserPermissions.FirstOrDefault(x => x.PermissionId == permission.Id);
+                        OrganisationUserClaim? existing = existingUserPermissions.FirstOrDefault(x => x.PermissionId == permission.Id);
                         if (existing is null)
                         {
                             // Add a new direct Organisation permission.
-                            permissionsToAdd.Add(new OrganisationUserPermission
+                            permissionsToAdd.Add(new OrganisationUserClaim
                             {
                                 OrganisationMembershipId = organisationMembershipId,
                                 PermissionId = permission.Id,
@@ -2461,7 +2476,7 @@ public class RoleClaimService : IRoleClaimService
         // Get the user's role claims and existing direct user claims.
         List<ClaimMenuResponse> roleClaims = [];
         List<ApplicationUserClaim> existingUserClaims = [];
-        List<OrganisationUserPermission> existingUserPermissions = [];
+        List<OrganisationUserClaim> existingUserPermissions = [];
         List<Permission> permissions = [];
 
         if (isOrganisation)
@@ -2495,7 +2510,7 @@ public class RoleClaimService : IRoleClaimService
             }
 
             // Match Organisation role claims to their menus through MenuClaim.
-            // OrganisationRolePermission does not store MenuId.
+            // OrganisationRoleClaim does not store MenuId.
             foreach (Menu menu in menus.Where(x => x.Active))
             {
                 foreach (MenuClaim menuClaim in menu.MenuClaims.Where(x => x.Active && x.RoleTypeId == roleType.Id))
@@ -2605,7 +2620,7 @@ public class RoleClaimService : IRoleClaimService
         // Prepare the new direct user claims.
         // The old direct user claims will be deleted before adding these.
         List<ApplicationUserClaim> claimsToAdd = [];
-        List<OrganisationUserPermission> permissionsToAdd = [];
+        List<OrganisationUserClaim> permissionsToAdd = [];
 
         if (isOrganisation)
         {
@@ -2625,7 +2640,7 @@ public class RoleClaimService : IRoleClaimService
                 }
 
                 // Prepare the new direct permission for the user's membership.
-                permissionsToAdd.Add(new OrganisationUserPermission
+                permissionsToAdd.Add(new OrganisationUserClaim
                 {
                     OrganisationMembershipId = organisationMembershipId,
                     PermissionId = permission.Id,
@@ -2967,16 +2982,16 @@ public class RoleClaimService : IRoleClaimService
             permissionIds.Add(permission.Id);
         }
 
-        List<OrganisationRolePermission> existing = await _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId
+        List<OrganisationRoleClaim> existing = await _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId
             && x.RoleId == role.Id && permissionIds.Contains(x.PermissionId), tracking: true).ToListAsync();
-        List<OrganisationRolePermission> additions = [];
+        List<OrganisationRoleClaim> additions = [];
         bool reactivated = false;
         foreach (string permissionId in permissionIds)
         {
-            OrganisationRolePermission? grant = existing.FirstOrDefault(x => x.PermissionId == permissionId);
+            OrganisationRoleClaim? grant = existing.FirstOrDefault(x => x.PermissionId == permissionId);
             if (grant is null)
             {
-                grant = new OrganisationRolePermission { OrganisationId = organisationId, RoleId = role.Id, PermissionId = permissionId };
+                grant = new OrganisationRoleClaim { OrganisationId = organisationId, RoleId = role.Id, PermissionId = permissionId };
                 additions.Add(grant);
                 existing.Add(grant);
             }
@@ -3162,6 +3177,34 @@ public class RoleClaimService : IRoleClaimService
         await _membershipRepo.UpdateRangeAsync(membershipsToUpdate);
         List<string> updatedUserIds = membershipsToUpdate.Select(x => x.UserId).ToList();
         return Result<RemoveUsersFromRoleResponse>.Success(new RemoveUsersFromRoleResponse { UpdatedUserIds = updatedUserIds, Skipped = skipped });
+    }
+
+    private async Task<Result<T>> WithRoleWriteLock<T>(string roleId, Func<Task<Result<T>>> write)
+    {
+        if (!_unitOfWork.UsesSqlServer)
+        {
+            return await write();
+        }
+
+        CancellationToken cancellationToken = _httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None;
+        if (_unitOfWork.HasActiveTransaction)
+        {
+            await _unitOfWork.AcquireRoleWriteLockAsync(roleId, cancellationToken);
+            return await write();
+        }
+
+        return await _unitOfWork.ExecuteWithStrategyAsync(async () =>
+        {
+            await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable, cancellationToken);
+            await _unitOfWork.AcquireRoleWriteLockAsync(roleId, cancellationToken);
+            Result<T> result = await write();
+            if (result.IsSuccess)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return result;
+        });
     }
 
     private async Task<Result<T>> AssignWithinTransaction<T>(Func<Task<Result<T>>> assign)

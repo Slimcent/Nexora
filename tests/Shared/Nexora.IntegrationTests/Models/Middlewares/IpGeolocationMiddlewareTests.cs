@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -178,6 +180,7 @@ public class IpGeolocationMiddlewareTests
             lookedUp = address;
             return Task.FromResult<IpGeolocationResponse?>(null);
         });
+        builder.Configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
         builder.Services.AddNexoraApi(builder.Configuration);
         builder.Services.AddSingleton<IIpGeolocationService>(lookup);
         await using WebApplication app = builder.Build();

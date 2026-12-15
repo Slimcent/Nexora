@@ -12,6 +12,7 @@ public class OrganisationMembership : ITracker, IAuditable
     public string UserId { get; set; } = string.Empty;
     public string RoleId { get; set; } = string.Empty;
     public bool Active { get; set; } = true;
+    public bool IsCurrent { get; set; }
     public string? CreatedBy { get; set; }
     public string? UpdatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -19,5 +20,5 @@ public class OrganisationMembership : ITracker, IAuditable
     public Organisation Organisation { get; set; } = null!;
     public ApplicationUser User { get; set; } = null!;
     public ApplicationRole Role { get; set; } = null!;
-    public ICollection<OrganisationUserPermission> UserPermissions { get; } = new List<OrganisationUserPermission>();
+    public ICollection<OrganisationUserClaim> UserPermissions { get; } = new List<OrganisationUserClaim>();
 }

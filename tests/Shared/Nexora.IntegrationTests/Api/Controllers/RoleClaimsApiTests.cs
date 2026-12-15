@@ -1,4 +1,12 @@
+using Microsoft.Extensions.Configuration;
+using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using System.Net;
+using System.Security.Claims;
+using System.Net.Http.Headers;
+using Microsoft.EntityFrameworkCore;
+using Nexora.Models.Entities.Identity;
+using Nexora.Models.Entities.Menus;
+using Nexora.Models.Entities.SubscriptionManagement;
 using System.Reflection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
@@ -20,6 +28,7 @@ using Nexora.Api.Documentation.Models;
 using Nexora.Api.Extensions;
 using Nexora.Data.Context;
 using Nexora.Data.DependencyInjection;
+using Nexora.Data.SeedData;
 using Nexora.IntegrationTests.Data.Context;
 using Nexora.Models.Constants;
 using Shared.Application.Interfaces;
@@ -29,20 +38,52 @@ namespace Nexora.IntegrationTests.Api.Controllers;
 
 public class RoleClaimsApiTests
 {
+    private static readonly (string Verb, string Path, string Name)[] ExpectedOperations =
+    [
+        ("GET", "/api/claims/get-role-claims", "get-role-claims"),
+        ("PATCH", "/api/claims/update-role-claims", "update-role-claims"),
+        ("GET", "/api/claims/get-user-claims", "get-user-claims"),
+        ("GET", "/api/claims/get-all-user-claims", "get-all-user-claims"),
+        ("PUT", "/api/claims/replace-user-claims", "replace-user-claims"),
+        ("PATCH", "/api/claims/add-user-claims", "add-user-claims"),
+        ("GET", "/api/claims/get-all-claims", "get-all-claims"),
+        ("GET", "/api/claims/get-all-permissions", "get-all-permissions"),
+        ("GET", "/api/claims/get-route-names", "get-route-names"),
+        ("POST", "/api/menus/add-menu", "create-menu"),
+        ("PUT", "/api/menus/update-menu", "update-menu"),
+        ("PATCH", "/api/menus/activation-toggle-menu", "activation-toggle-menu"),
+        ("GET", "/api/menus/get-menu", "get-menu"),
+        ("POST", "/api/menus/get-menu-items", "get-menu-items"),
+        ("DELETE", "/api/menus/delete-menu", "delete-menu"),
+        ("POST", "/api/menus/add-menu-claim", "add-claims-to-menu"),
+        ("DELETE", "/api/menus/delete-menu-claim", "delete-menu-claim"),
+        ("PATCH", "/api/menus/activation-toggle-menu-claim", "activation-toggle-menu-claim"),
+        ("GET", "/api/menus/get-paged-menu-claims", "get-paged-menu-claims"),
+        ("GET", "/api/menus/get-menu-claims", "get-menu-claims"),
+        ("GET", "/api/menus/get-all-menus", "get-all-menus"),
+        ("GET", "/api/menus/get-menus-with-claims", "get-menus-with-claims"),
+        ("POST", "/api/roles/create-role", "create-role"),
+        ("POST", "/api/roles/create-roles", "create-roles"),
+        ("PUT", "/api/roles/update-role", "update-role"),
+        ("PUT", "/api/roles/update-roles", "update-roles"),
+        ("DELETE", "/api/roles/delete-role", "delete-role"),
+        ("DELETE", "/api/roles/delete-roles", "delete-roles"),
+        ("PATCH", "/api/roles/toggle-role", "toggle-role"),
+        ("PATCH", "/api/roles/toggle-roles", "toggle-roles"),
+        ("POST", "/api/roles/add-user-to-role", "add-user-to-role"),
+        ("POST", "/api/roles/add-users-to-role", "add-users-to-role"),
+        ("PUT", "/api/roles/remove-user-from-role", "remove-user-from-role"),
+        ("PUT", "/api/roles/remove-users-from-role", "remove-users-from-role"),
+        ("GET", "/api/roles/get-role-by-user-id", "get-role-by-user-id"),
+        ("GET", "/api/roles/get-user-roles", "get-user-roles"),
+        ("GET", "/api/roles/all-roles", "all-roles"),
+        ("GET", "/api/roles/get-roles-page", "get-roles-page"),
+    ];
     [Fact]
-    public async Task NamedRoutesUseTheRegisteredOpenApiDefinitionsAndAllowAnonymousRequests()
+    public async Task NamedRoutesUseTheRegisteredOpenApiDefinitionsAndAdministrativePolicy()
     {
         using SqliteTestDatabase database = new();
-        WebApplicationBuilder builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
-        builder.Services.AddNexoraData();
-        builder.Services.AddNexoraApi(builder.Configuration);
-        builder.Services.AddControllers().AddApplicationPart(typeof(RolesController).Assembly);
-        builder.Services.AddScoped<NexoraDbContext>(_ => database.CreateContext());
-
-        await using WebApplication app = builder.Build();
-        app.MapControllers();
-        app.UseSwagger(options => options.RouteTemplate = "openapi/{documentName}.json");
+        await using WebApplication app = CreateApp(database);
         await app.StartAsync();
 
         using HttpClient client = app.GetTestClient();
@@ -60,11 +101,12 @@ public class RoleClaimsApiTests
                 && endpoint.Metadata.GetMetadata<IEndpointNameMetadata>() is { EndpointName: string name })
             {
                 HttpMethodAttribute route = Assert.Single(action.MethodInfo.GetCustomAttributes<HttpMethodAttribute>(), x => x.Name == name);
-                Assert.Equal(name, route.Template);
+                Assert.Equal(ExpectedOperations.Single(x => x.Name == name).Path.Split('/')[^1], route.Template);
             }
         }
         Assert.Equal(documentationKeys.Values.Order(), ApiDocumentationRegistry.Operations.Keys.Order());
 
+        List<(string Verb, string Path, string Name)> operations = [];
         List<string> operationIds = [];
         foreach (JsonProperty path in swagger.RootElement.GetProperty("paths").EnumerateObject())
         {
@@ -72,7 +114,7 @@ public class RoleClaimsApiTests
             {
                 JsonElement operation = verb.Value;
                 string id = operation.GetProperty("operationId").GetString()!;
-                Assert.Equal(id, path.Name[(path.Name.LastIndexOf('/') + 1)..]);
+                operations.Add((verb.Name.ToUpperInvariant(), path.Name, id));
                 operationIds.Add(id);
                 ApiOperationDocumentation documentation = ApiDocumentationRegistry.Operations[documentationKeys[id]];
                 Assert.Equal(documentation.Summary, operation.GetProperty("summary").GetString());
@@ -96,6 +138,7 @@ public class RoleClaimsApiTests
             }
         }
 
+        Assert.Equal(ExpectedOperations.OrderBy(x => x.Path, StringComparer.Ordinal), operations.OrderBy(x => x.Path, StringComparer.Ordinal));
         Assert.Equal(38, operationIds.Count);
         Assert.Equal(38, operationIds.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         string[] registeredNames = app.Services.GetRequiredService<EndpointDataSource>().Endpoints
@@ -124,9 +167,44 @@ public class RoleClaimsApiTests
             Assert.NotNull(scope.ServiceProvider.GetRequiredService<IMenuService>());
         }
 
-        Assert.All(app.Services.GetRequiredService<EndpointDataSource>().Endpoints
-            .Where(x => names.Contains(x.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName)), endpoint =>
-                Assert.Empty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>()));
+        int protectedCount = 0;
+        foreach ((string verb, string path, string name) in ExpectedOperations)
+        {
+            Endpoint endpoint = Assert.Single(app.Services.GetRequiredService<EndpointDataSource>().Endpoints,
+                x => x.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == name);
+            IReadOnlyList<IAuthorizeData> authorization = endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>();
+            Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());
+            if (name == "get-menu-items")
+            {
+                Assert.Empty(authorization);
+                using HttpResponseMessage navigation = await client.PostAsJsonAsync(path, new { Claims = new[] { "sample" } });
+                Assert.Equal(HttpStatusCode.OK, navigation.StatusCode);
+                continue;
+            }
+
+            Assert.Equal("Authorization", Assert.Single(authorization).Policy);
+            protectedCount++;
+            using HttpRequestMessage anonymous = new(new HttpMethod(verb), path);
+            using HttpResponseMessage rejected = await client.SendAsync(anonymous);
+            Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        }
+        Assert.Equal(37, protectedCount);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-test-token");
+        using HttpResponseMessage invalidToken = await client.GetAsync("/api/claims/get-route-names");
+        Assert.Equal(HttpStatusCode.Unauthorized, invalidToken.StatusCode);
+
+        await using NexoraDbContext context = database.CreateContext();
+        ApplicationUser reader = await AddUser(context);
+        await Authenticate(app, client, reader);
+        using HttpResponseMessage noGrant = await client.GetAsync("/api/claims/get-route-names");
+        Assert.Equal(HttpStatusCode.Forbidden, noGrant.StatusCode);
+
+        context.UserClaims.AddRange(operations.Select(x => new ApplicationUserClaim
+        {
+            UserId = reader.Id, ClaimType = "permission", ClaimValue = x.Name
+        }));
+        await context.SaveChangesAsync();
 
         using HttpResponseMessage discovered = await client.GetAsync("/api/claims/get-route-names");
         discovered.EnsureSuccessStatusCode();
@@ -221,6 +299,166 @@ public class RoleClaimsApiTests
     public void PermissionCodesUseLowercaseKebabCase()
     {
         Assert.All(GetPermissionCodes(), code => Assert.Matches("^[a-z0-9]+(?:-[a-z0-9]+)*$", code));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task MenuWritesRequireSeededPermissionAndRespectMenuScopedBlacklist(bool claimWrite, bool roleGrant)
+    {
+        using SqliteTestDatabase database = new();
+        await using WebApplication app = CreateApp(database);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        await using NexoraDbContext context = database.CreateContext();
+        ApplicationUser user = await AddUser(context);
+        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
+        Menu menu = new() { Name = "Existing menu" };
+        context.Menus.Add(menu);
+        string previousName = claimWrite ? "add-menu-claim" : "add-menu";
+        string currentName = claimWrite ? "add-claims-to-menu" : "create-menu";
+        context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, ClaimType = "permission", ClaimValue = previousName });
+        await context.SaveChangesAsync();
+        await Authenticate(app, client, user);
+
+        string path = $"/api/menus/{previousName}";
+        object request = claimWrite
+            ? new { MenuId = menu.Id, role.RoleTypeId, Claims = new[] { "sample" } }
+            : new { Name = "New menu" };
+        using HttpResponseMessage legacyClaim = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.Forbidden, legacyClaim.StatusCode);
+
+        if (roleGrant)
+        {
+            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = role.Id, Active = true });
+            context.RoleClaims.Add(new ApplicationRoleClaim { RoleId = role.Id, ClaimType = "permission", ClaimValue = currentName, Active = true });
+        }
+        else
+        {
+            context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, ClaimType = "permission", ClaimValue = currentName });
+        }
+        await context.SaveChangesAsync();
+        using HttpResponseMessage permitted = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(claimWrite ? HttpStatusCode.OK : HttpStatusCode.Created, permitted.StatusCode);
+
+        context.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, MenuId = menu.Id, Claim = currentName });
+        await context.SaveChangesAsync();
+        using HttpResponseMessage excluded = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.Forbidden, excluded.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrganisationRoleAndDirectClaimsEachAuthoriseTheRealEndpoint(bool roleGrant)
+    {
+        using SqliteTestDatabase database = new();
+        await using WebApplication app = CreateApp(database);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        await using NexoraDbContext context = database.CreateContext();
+        ApplicationUser user = await AddUser(context);
+        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
+        Organisation organisation = new() { Name = "Reports" };
+        OrganisationMembership membership = new() { UserId = user.Id, Organisation = organisation, Role = role };
+        Permission permission = new() { Name = "Read direct claims", ClaimValue = "get-user-claims", RoleTypeId = role.RoleTypeId };
+        context.AddRange(membership, permission);
+        if (roleGrant)
+        {
+            context.OrganisationRoleClaims.Add(new OrganisationRoleClaim { Organisation = organisation, Role = role, Permission = permission });
+        }
+        else
+        {
+            context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = membership, Permission = permission });
+        }
+        await context.SaveChangesAsync();
+        await Authenticate(app, client, user, organisation.Id);
+        string path = $"/api/claims/get-user-claims?userId={user.Id}&roleTypeId={role.RoleTypeId}&organisationId={organisation.Id}";
+        using HttpResponseMessage permitted = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, permitted.StatusCode);
+
+        context.UserClaimBlacklist.Add(new UserClaimBlacklist
+        {
+            UserId = user.Id, OrganisationId = organisation.Id, Menu = new Menu { Name = "Unrelated navigation" }, Claim = permission.ClaimValue
+        });
+        await context.SaveChangesAsync();
+        using HttpResponseMessage excluded = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, excluded.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(nameof(MenuController.AddMenu), "add-menu", "create-menu")]
+    [InlineData(nameof(MenuController.AddMenuClaim), "add-menu-claim", "add-claims-to-menu")]
+    public async Task MenuPermissionConstantsMatchEndpointMetadataAndPersistedSeeds(string action, string route, string claim)
+    {
+        string permission = action == nameof(MenuController.AddMenu)
+            ? PermissionConstants.Platform.AddMenu : PermissionConstants.Platform.AddMenuClaim;
+        Assert.Equal(claim, permission);
+
+        MethodInfo method = typeof(MenuController).GetMethod(action)!;
+        HttpPostAttribute endpoint = Assert.Single(method.GetCustomAttributes<HttpPostAttribute>());
+        Assert.Equal(route, endpoint.Template);
+        Assert.Equal(permission, endpoint.Name);
+        Assert.Equal("Authorization", Assert.Single(method.GetCustomAttributes<AuthorizeAttribute>()).Policy);
+
+        using SqliteTestDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await SeedApplicationData.EnsurePopulated(context);
+
+        Assert.Contains(claim, SeedingConstants.Administration.PermissionCodes);
+        Assert.True(await context.Permissions.AnyAsync(x => x.Active && x.ClaimValue == claim
+            && x.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode));
+        Assert.True(await context.RoleClaims.AnyAsync(x => x.Active && x.ClaimValue == claim
+            && x.ClaimType == SeedingConstants.Administration.ClaimType && x.Role!.Code == SeedingConstants.Roles.SuperAdminCode));
+        Assert.True(await context.MenuClaims.AnyAsync(x => x.Active && x.ClaimValue == claim
+            && x.Menu.Name == SeedingConstants.Administration.MenuName && x.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode));
+        Assert.False(await context.Permissions.AnyAsync(x => x.ClaimValue == route));
+    }
+
+    internal static WebApplication CreateApp(SqliteTestDatabase database, Func<Task>? afterAuthorization = null)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddNexoraData();
+        builder.Configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+        builder.Services.AddNexoraApi(builder.Configuration);
+        builder.Services.AddControllers().AddApplicationPart(typeof(RolesController).Assembly);
+        builder.Services.AddScoped<NexoraDbContext>(_ => database.CreateContext());
+
+        WebApplication app = builder.Build();
+        app.UseSwagger(options => options.RouteTemplate = "openapi/{documentName}.json");
+        app.UseAuthentication();
+        app.UseAuthorization();
+        if (afterAuthorization is not null)
+        {
+            app.Use(async (context, next) =>
+            {
+                await afterAuthorization();
+                await next(context);
+            });
+        }
+        app.MapControllers();
+        return app;
+    }
+
+    internal static async Task<ApplicationUser> AddUser(NexoraDbContext context, string username = "reader")
+    {
+        long userTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        ApplicationUser user = new() { UserName = username, Email = $"{username}@example.invalid", UserTypeId = userTypeId, SecurityStamp = Guid.NewGuid().ToString() };
+        context.Users.Add(user);
+        await context.SaveChangesAsync();
+        return user;
+    }
+
+    internal static async Task Authenticate(WebApplication app, HttpClient client, ApplicationUser user, string? organisationId = null)
+    {
+        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+        IJwtAuthenticator authenticator = scope.ServiceProvider.GetRequiredService<IJwtAuthenticator>();
+        List<Claim>? claims = organisationId is null ? null : [new Claim("organisation_id", organisationId)];
+        string token = Assert.IsType<string>((await authenticator.GenerateJwtToken(user, "test", additionalClaims: claims)).Token);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
     private static IEnumerable<string> GetPermissionCodes()

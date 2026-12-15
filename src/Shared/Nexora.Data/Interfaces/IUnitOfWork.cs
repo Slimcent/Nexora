@@ -8,6 +8,8 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     int SaveChanges();
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     void DiscardChanges();
+    bool UsesSqlServer { get; }
+    Task AcquireRoleWriteLockAsync(string roleId, CancellationToken cancellationToken);
     bool HasActiveTransaction { get; }
     bool HasSerializableTransaction { get; }
     Task<TResult> ExecuteWithStrategyAsync<TResult>(Func<Task<TResult>> action);

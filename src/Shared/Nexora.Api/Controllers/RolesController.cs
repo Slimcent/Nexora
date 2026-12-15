@@ -1,18 +1,22 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Nexora.Api.Documentation.Attributes;
 using Nexora.Api.Documentation.Definitions.Keys;
 using Nexora.Api.Extensions;
 using Nexora.Models.Dtos.Requests;
 using Nexora.Models.Dtos.Responses;
+using Nexora.Models.Enums;
 using Nexora.Models.Pagination;
 using Nexora.Models.Results;
+using Shared.Application.Infrastructures.Authorization;
 using Shared.Application.Interfaces;
 
 namespace Nexora.Api.Controllers;
 
 [ApiController]
 [Route("api/roles")]
-public sealed class RolesController : ControllerBase
+[Authorize(Policy = "Authorization")]
+public sealed class RolesController : BaseController
 {
     private readonly IRoleClaimService _roleClaimService;
 
@@ -21,6 +25,7 @@ public sealed class RolesController : ControllerBase
         _roleClaimService = roleClaimService;
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPost("create-role", Name = "create-role")]
     [ApiDocumentation(RoleDocumentationKeys.CreateRole)]
     public async Task<IActionResult> CreateRole([FromBody] CreateRoleRequest request)
@@ -29,6 +34,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPost("create-roles", Name = "create-roles")]
     [ApiDocumentation(RoleDocumentationKeys.CreateRoles)]
     public async Task<IActionResult> CreateRoles([FromBody] CreateRolesRequest request)
@@ -37,6 +43,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPut("update-role", Name = "update-role")]
     [ApiDocumentation(RoleDocumentationKeys.UpdateRole)]
     public async Task<IActionResult> UpdateRole([FromBody] UpdateRoleRequest request)
@@ -45,6 +52,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPut("update-roles", Name = "update-roles")]
     [ApiDocumentation(RoleDocumentationKeys.UpdateRoles)]
     public async Task<IActionResult> UpdateRoles([FromBody] UpdateRolesRequest request)
@@ -53,6 +61,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpDelete("delete-role", Name = "delete-role")]
     [ApiDocumentation(RoleDocumentationKeys.DeleteRole)]
     public async Task<IActionResult> DeleteRole([FromQuery] RoleIdRequest request)
@@ -61,6 +70,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpDelete("delete-roles", Name = "delete-roles")]
     [ApiDocumentation(RoleDocumentationKeys.DeleteRoles)]
     public async Task<IActionResult> DeleteRoles([FromBody] DeleteRolesRequest request)
@@ -69,6 +79,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPatch("toggle-role", Name = "toggle-role")]
     [ApiDocumentation(RoleDocumentationKeys.ToggleRole)]
     public async Task<IActionResult> ToggleRole([FromBody] RoleIdRequest request)
@@ -77,6 +88,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpPatch("toggle-roles", Name = "toggle-roles")]
     [ApiDocumentation(RoleDocumentationKeys.ToggleRoles)]
     public async Task<IActionResult> ToggleRoles([FromBody] ToggleRolesRequest request)
@@ -86,6 +98,7 @@ public sealed class RolesController : ControllerBase
     }
 
     [HttpPost("add-user-to-role", Name = "add-user-to-role")]
+    [AuthorizationScope(AuthorizationScope.Both)]
     [ApiDocumentation(RoleDocumentationKeys.AddUserToRole)]
     public async Task<IActionResult> AddUserToRole([FromBody] AddUserToRoleRequest request)
     {
@@ -93,6 +106,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Both)]
     [HttpPost("add-users-to-role", Name = "add-users-to-role")]
     [ApiDocumentation(RoleDocumentationKeys.AddUsersToRole)]
     public async Task<IActionResult> AddUsersToRole([FromBody] AddUsersToRoleRequest request)
@@ -102,6 +116,7 @@ public sealed class RolesController : ControllerBase
     }
 
     [HttpPut("remove-user-from-role", Name = "remove-user-from-role")]
+    [AuthorizationScope(AuthorizationScope.Both)]
     [ApiDocumentation(RoleDocumentationKeys.RemoveUserFromRole)]
     public async Task<IActionResult> RemoveUserFromRole([FromBody] RemoveUserFromRoleRequest request)
     {
@@ -110,6 +125,7 @@ public sealed class RolesController : ControllerBase
     }
 
     [HttpPut("remove-users-from-role", Name = "remove-users-from-role")]
+    [AuthorizationScope(AuthorizationScope.Both)]
     [ApiDocumentation(RoleDocumentationKeys.RemoveUsersFromRole)]
     public async Task<IActionResult> RemoveUsersFromRole([FromBody] RemoveUsersFromRoleRequest request)
     {
@@ -117,6 +133,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpGet("get-role-by-user-id", Name = "get-role-by-user-id")]
     [ApiDocumentation(RoleDocumentationKeys.GetRoleByUserId)]
     public async Task<IActionResult> GetRoleByUserId([FromQuery] UserRequest request)
@@ -125,6 +142,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpGet("get-user-roles", Name = "get-user-roles")]
     [ApiDocumentation(RoleDocumentationKeys.GetUserRoles)]
     public async Task<IActionResult> GetUserRoles([FromQuery] UserRequest request)
@@ -133,6 +151,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpGet("all-roles", Name = "all-roles")]
     [ApiDocumentation(RoleDocumentationKeys.GetRoles)]
     public async Task<IActionResult> GetRoles()
@@ -141,6 +160,7 @@ public sealed class RolesController : ControllerBase
         return result.ToActionResult(HttpContext);
     }
 
+    [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpGet("get-roles-page", Name = "get-roles-page")]
     [ApiDocumentation(RoleDocumentationKeys.GetRolesByCursor)]
     public async Task<IActionResult> GetRolesByCursor([FromQuery] GetRolesCursorRequest request)
