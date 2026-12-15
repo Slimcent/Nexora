@@ -17,7 +17,7 @@ namespace Nexora.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.12")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -1982,6 +1982,11 @@ namespace Nexora.Data.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
 
+                    b.Property<bool>("IsCurrent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("OrganisationId")
                         .IsRequired()
                         .HasMaxLength(36)
@@ -2019,10 +2024,15 @@ namespace Nexora.Data.Migrations
                         .IsUnique()
                         .HasFilter("[Active] = 1");
 
+                    b.HasIndex(new[] { "UserId" }, "IX_OrganisationMembership_CurrentUser")
+                        .IsUnique()
+                        .HasDatabaseName("IX_OrganisationMembership_CurrentUser")
+                        .HasFilter("[IsCurrent] = 1");
+
                     b.ToTable("OrganisationMemberships", (string)null);
                 });
 
-            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRolePermission", b =>
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRoleClaim", b =>
                 {
                     b.Property<string>("Id")
                         .HasMaxLength(36)
@@ -2075,10 +2085,10 @@ namespace Nexora.Data.Migrations
                     b.HasIndex("OrganisationId", "RoleId", "PermissionId")
                         .IsUnique();
 
-                    b.ToTable("OrganisationRolePermissions", (string)null);
+                    b.ToTable("OrganisationRoleClaims", (string)null);
                 });
 
-            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserPermission", b =>
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserClaim", b =>
                 {
                     b.Property<string>("Id")
                         .HasMaxLength(36)
@@ -2123,7 +2133,7 @@ namespace Nexora.Data.Migrations
                     b.HasIndex("OrganisationMembershipId", "PermissionId")
                         .IsUnique();
 
-                    b.ToTable("OrganisationUserPermissions", (string)null);
+                    b.ToTable("OrganisationUserClaims", (string)null);
                 });
 
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.Permission", b =>
@@ -2859,7 +2869,7 @@ namespace Nexora.Data.Migrations
                     b.Navigation("User");
                 });
 
-            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRolePermission", b =>
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationRoleClaim", b =>
                 {
                     b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
                         .WithMany()
@@ -2886,7 +2896,7 @@ namespace Nexora.Data.Migrations
                     b.Navigation("Role");
                 });
 
-            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserPermission", b =>
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationUserClaim", b =>
                 {
                     b.HasOne("Nexora.Models.Entities.SubscriptionManagement.OrganisationMembership", "OrganisationMembership")
                         .WithMany("UserPermissions")

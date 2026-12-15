@@ -5,11 +5,11 @@ using Nexora.Models.Entities.SubscriptionManagement;
 
 namespace Nexora.Models.Configurations.SubscriptionManagement;
 
-public class OrganisationRolePermissionConfiguration : IEntityTypeConfiguration<OrganisationRolePermission>
+public class OrganisationRoleClaimConfiguration : IEntityTypeConfiguration<OrganisationRoleClaim>
 {
-    public void Configure(EntityTypeBuilder<OrganisationRolePermission> builder)
+    public void Configure(EntityTypeBuilder<OrganisationRoleClaim> builder)
     {
-        builder.ToTable("OrganisationRolePermissions");
+        builder.ToTable("OrganisationRoleClaims");
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
         builder.HasIndex(x => new { x.OrganisationId, x.RoleId, x.PermissionId }).IsUnique();

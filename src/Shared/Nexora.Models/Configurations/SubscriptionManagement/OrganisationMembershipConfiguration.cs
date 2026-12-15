@@ -18,6 +18,16 @@ public class OrganisationMembershipConfiguration : IEntityTypeConfiguration<Orga
         builder.Property(membership => membership.RoleId).HasMaxLength(36).IsUnicode(false).IsConcurrencyToken();
         builder.Property(membership => membership.Active).IsConcurrencyToken();
 
+        builder.Property(membership => membership.IsCurrent)
+            .IsRequired()
+            .HasDefaultValue(false);
+
+        builder.HasIndex(membership => membership.UserId);
+        builder.HasIndex(membership => membership.UserId, "IX_OrganisationMembership_CurrentUser")
+            .IsUnique()
+            .HasDatabaseName("IX_OrganisationMembership_CurrentUser")
+            .HasFilter("[IsCurrent] = 1");
+
         builder.HasIndex(membership => new { membership.OrganisationId, membership.UserId })
             .IsUnique()
             .HasFilter("[Active] = 1");
