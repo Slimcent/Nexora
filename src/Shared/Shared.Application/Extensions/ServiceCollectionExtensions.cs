@@ -52,6 +52,7 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
+
     public static IServiceCollection ConfigureAuthorization(this IServiceCollection services)
     {
         services.AddHttpContextAccessor();
@@ -66,8 +67,11 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped<IAuthorizationHandler, CustomAuthorizationHandler>();
 
+        services.AddScoped<IAuthorizationScopeResolver, AuthorizationScopeResolver>();
+
         return services;
     }
+
 
     private static IServiceCollection ConfigureIpGeolocation(this IServiceCollection services, IConfiguration configuration)
     {

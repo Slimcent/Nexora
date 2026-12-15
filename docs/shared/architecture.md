@@ -404,6 +404,22 @@ The authorisation handler evaluates the caller's role claims, direct claims, sel
 
 Organisation role permissions are scoped by organisation and role. Direct member permissions remain scoped by membership. Role claim retrieval groups assigned claims by matching active menu associations within the selected role type and organisation scope.
 
+### Shared endpoint authorisation
+
+Protected actions declare the named `Authorization` policy. The policy runs `CustomAuthorizationHandler` after authentication. The handler checks that the caller is active, evaluates Platform role and direct-user permission claims and Organisation role and membership permissions, and applies global or selected-Organisation blacklists independently of `MenuId`.
+
+`AuthorizationScope.Platform` and `AuthorizationScope.Organisation` select the required grant directly. For `AuthorizationScope.Both`, the scoped `IAuthorizationScopeResolver` returns the required scope and target Organisation, if any. The JWT `organisation_id` identifies the caller's selected Organisation. It is optional for Platform operations. An Organisation operation requires a matching selected Organisation and an effective grant backed by the caller's active membership. The handler retains the final decision.
+
+`AuthorizationScopeResolver` reads the controller action metadata and accepts one query or body parameter whose server-declared DTO implements `ISharedAuthorizationRequest`. The resolver classifies supported contracts by their declared properties. Unmarked DTOs and ambiguous shapes fail closed. `AuthorizationRequestReader` reads the scope fields case-insensitively, rejects repeated values and mixed prefixes, and bounds JSON reads to 16 KiB with a maximum depth of eight. Buffered request bodies are rewound for MVC.
+
+| Request convention | Scope rule | Example |
+|---|---|---|
+| `RoleId` and optional `OrganisationId` | Read the persisted role and active role type. Platform roles require no Organisation ID. Organisation roles require the target Organisation. | `GET get-role-claims` reads `RoleIdRequest` from the query. `PATCH update-role-claims` reads `UpdateRoleClaimsRequest` from JSON. |
+| `RoleId`, `NewRoleId`, and exactly one of `UserId` or `UserIds` | Load both roles and require the same persisted role type. The destination must be active unless a single-user retry is already complete for the exact target. | `PUT remove-user-from-role` checks the target's Platform assignments or active membership in the requested Organisation. The service rechecks assignment state before writing. |
+| `UserId` and optional `OrganisationId` | An absent or null Organisation selects Platform scope. A valid Organisation ID selects Organisation scope. The service validates the target user and membership. | `GET get-user-claims` uses query fields. `PATCH add-user-claims` uses JSON. The submitted `RoleTypeId` on the read request is validated by the service. |
+
+New shared endpoints must use an existing convention with one explicitly bound DTO and the standard scope field names. Check that MVC and the resolver read the same fields, that the service writes only within the resolved context, and that both grant directions and malformed requests are covered by tests. Custom binders, binding aliases and new resource shapes require a separate design review. The resolver does not infer a new permission model from the request payload.
+
 ### Known limitations
 
 - Authorisation reflects the authority observed during the request's authorisation stage. Revocation after that stage is not guaranteed to cancel an already-authorised write.

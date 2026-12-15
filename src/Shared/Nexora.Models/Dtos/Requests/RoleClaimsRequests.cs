@@ -43,7 +43,7 @@ public sealed class ToggleRolesRequest
     public List<string> RoleIds { get; set; } = [];
 }
 
-public sealed class RoleIdRequest
+public sealed class RoleIdRequest : ISharedAuthorizationRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
@@ -82,21 +82,21 @@ public sealed class GetRolesCursorRequest
     public long? RoleTypeId { get; set; }
 }
 
-public sealed class AddUserToRoleRequest
+public sealed class AddUserToRoleRequest : ISharedAuthorizationRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string RoleId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
 }
 
-public sealed class AddUsersToRoleRequest
+public sealed class AddUsersToRoleRequest : ISharedAuthorizationRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public List<string> UserIds { get; set; } = [];
     public string? OrganisationId { get; set; }
 }
 
-public sealed class RemoveUserFromRoleRequest
+public sealed class RemoveUserFromRoleRequest : ISharedAuthorizationRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string RoleId { get; set; } = string.Empty;
@@ -104,7 +104,7 @@ public sealed class RemoveUserFromRoleRequest
     public string? OrganisationId { get; set; }
 }
 
-public sealed class RemoveUsersFromRoleRequest
+public sealed class RemoveUsersFromRoleRequest : ISharedAuthorizationRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public string NewRoleId { get; set; } = string.Empty;
@@ -112,14 +112,14 @@ public sealed class RemoveUsersFromRoleRequest
     public string? OrganisationId { get; set; }
 }
 
-public sealed class GetUserClaimsRequest
+public sealed class GetUserClaimsRequest : ISharedAuthorizationRequest
 {
     public string UserId { get; set; } = string.Empty;
     public long RoleTypeId { get; set; }
     public string? OrganisationId { get; set; }
 }
 
-public sealed class UpdateRoleClaimsRequest
+public sealed class UpdateRoleClaimsRequest : ISharedAuthorizationRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public long RoleTypeId { get; set; }
@@ -127,7 +127,7 @@ public sealed class UpdateRoleClaimsRequest
     public List<MenuClaimsRequest> Menus { get; set; } = [];
 }
 
-public class EditClaimsRequest
+public class EditClaimsRequest : ISharedAuthorizationRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
@@ -141,7 +141,7 @@ public class MenuClaimRequest
     public IList<string> Claims { get; set; } = [];
 }
 
-public class UpdateClaimsRequest
+public class UpdateClaimsRequest : ISharedAuthorizationRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
