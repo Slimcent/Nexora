@@ -43,6 +43,40 @@ namespace Nexora.Api.Documentation.Definitions.EndpointDefinitions
                     }
                 },
 
+                [ClaimsDocumentationKeys.BlacklistOrganisationClaims] = new ApiOperationDocumentation
+                {
+                    Summary = "Blacklist Organisation Claims",
+                    Description = "Blacklists selected claims for an entire organisation or a specific role within the organisation without modifying assigned claims.",
+                    Responses = new Dictionary<string, ApiResponseDocumentation>
+                    {
+                        ["200"] = new ApiResponseDocumentation
+                        {
+                            Description = "The operation completed successfully.",
+                            ResponseType = typeof(SuccessResponse<bool>)
+                        },
+                        ["400"] = CommonApiResponses.BadRequest(),
+                        ["404"] = CommonApiResponses.NotFound(),
+                        ["409"] = CommonApiResponses.Conflict(),
+                    }
+                },
+
+                [ClaimsDocumentationKeys.RemoveOrganisationClaimsBlacklist] = new ApiOperationDocumentation
+                {
+                    Summary = "Remove Organisation Claims Blacklist",
+                    Description = "Removes selected blacklist restrictions for an entire organisation or a specific role within the organisation without modifying assigned claims.",
+                    Responses = new Dictionary<string, ApiResponseDocumentation>
+                    {
+                        ["200"] = new ApiResponseDocumentation
+                        {
+                            Description = "The operation completed successfully.",
+                            ResponseType = typeof(SuccessResponse<bool>)
+                        },
+                        ["400"] = CommonApiResponses.BadRequest(),
+                        ["404"] = CommonApiResponses.NotFound(),
+                        ["409"] = CommonApiResponses.Conflict(),
+                    }
+                },
+
                 [ClaimsDocumentationKeys.GetUserClaims] = new ApiOperationDocumentation
                 {
                     Summary = "Get User Claims",
@@ -95,7 +129,7 @@ namespace Nexora.Api.Documentation.Definitions.EndpointDefinitions
                 [ClaimsDocumentationKeys.AddUserClaims] = new ApiOperationDocumentation
                 {
                     Summary = "Add User Claims",
-                    Description = "Adds or reactivates direct user grants and preserves omitted grants.",
+                    Description = "Updates direct grants and reconciles the user's blacklist using the same operation as Replace User Claims.",
                     Responses = new Dictionary<string, ApiResponseDocumentation>
                     {
                         ["200"] = new ApiResponseDocumentation

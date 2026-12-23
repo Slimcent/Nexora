@@ -6,7 +6,6 @@ public static class MenuDocumentationKeys
     public const string UpdateMenu = "update-menu";
     public const string ActivationToggle = "activation-toggle-menu";
     public const string GetMenu = "get-menu";
-    public const string GetMenuItems = "get-menu-items";
     public const string DeleteMenu = "delete-menu";
     public const string AddMenuClaim = "add-menu-claim";
     public const string DeleteMenuClaim = "delete-menu-claim";

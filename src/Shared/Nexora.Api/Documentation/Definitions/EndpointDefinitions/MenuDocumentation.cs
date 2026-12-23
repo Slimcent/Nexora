@@ -57,16 +57,6 @@ public static class MenuDocumentation
                     ["404"] = CommonApiResponses.NotFound(),
                 }
             },
-            [MenuDocumentationKeys.GetMenuItems] = new ApiOperationDocumentation
-            {
-                Summary = "Get menu items",
-                Description = "Returns ordered active menu names associated with the submitted claim values.",
-                Responses = new Dictionary<string, ApiResponseDocumentation>
-                {
-                    ["200"] = new ApiResponseDocumentation { Description = "Returns ordered active menu names associated with the submitted claim values.", ResponseType = typeof(SuccessResponse<IEnumerable<string>>) },
-                    ["400"] = CommonApiResponses.BadRequest(),
-                }
-            },
             [MenuDocumentationKeys.DeleteMenu] = new ApiOperationDocumentation
             {
                 Summary = "Delete menu",
