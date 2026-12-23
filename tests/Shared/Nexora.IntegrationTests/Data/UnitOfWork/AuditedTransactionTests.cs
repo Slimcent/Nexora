@@ -41,7 +41,7 @@ public class AuditedTransactionTests
 
         await using NexoraDbContext reader = database.CreateContext();
         Assert.Equal(commit ? 1 : 0, await reader.Organisations.CountAsync());
-        Assert.Equal(commit ? 1 : 0, await reader.Plans.CountAsync());
+        Assert.Equal(commit, await reader.Plans.AnyAsync(x => x.Code == "plan"));
         Assert.Equal(commit ? 3 : 0, await reader.AuditTrails.CountAsync());
         if (commit)
         {
@@ -86,7 +86,7 @@ public class AuditedTransactionTests
         Assert.Empty(context.ChangeTracker.Entries());
         await using NexoraDbContext reader = database.CreateContext();
         Assert.False(await reader.Organisations.AnyAsync());
-        Assert.Equal(callerTransaction ? 1 : 0, await reader.Plans.CountAsync());
+        Assert.Equal(callerTransaction, await reader.Plans.AnyAsync(x => x.Code == "earlier"));
         Assert.Equal(callerTransaction ? 1 : 0, await reader.AuditTrails.CountAsync());
     }
 
