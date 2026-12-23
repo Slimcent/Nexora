@@ -1,3 +1,4 @@
+using Shared.Application.BackgroundTasks;
 
 using System.Net.Http.Headers;
 using FluentValidation;
@@ -47,6 +48,15 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IServiceFactory, ServiceFactory>();
         services.AddScoped<IRoleClaimService, RoleClaimService>();
         services.AddScoped<IMenuService, MenuService>();
+        services.AddScoped<IUserService, UserService>();
+        services.AddScoped<IAuditTrailService, AuditTrailService>();
+        services.AddScoped<IRefreshTokenService, RefreshTokenService>();
+        services.AddScoped<StaffService>();
+        services.AddScoped<IOrganisationService, OrganisationService>();
+        services.AddScoped<IEmailService, EmailService>();
+        services.AddScoped<SendCreateUserEmailTask>();
+        services.AddScoped<SendResetPasswordEmailTask>();
+        services.AddScoped<SendChangeEmailTask>();
         services.AddScoped<IJwtAuthenticator, JwtAuthenticator>();
 
         return services;
@@ -66,8 +76,6 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddScoped<IAuthorizationHandler, CustomAuthorizationHandler>();
-
-        services.AddScoped<IAuthorizationScopeResolver, AuthorizationScopeResolver>();
 
         return services;
     }

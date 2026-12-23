@@ -161,6 +161,8 @@ Public redirect requests do not require authentication. Management operations re
 
 ## Usage Counters
 
+The schema stores static and dynamic counters in `OrganisationQrUsage`. The planned reservation transaction will read the current plan entitlement, check `MaxStaticQrCodes` or `MaxDynamicQrCodes` and update the applicable counter with the QR mutation. A null limit is unlimited and zero disables creation. The seeded Free entitlement allows five static codes and two dynamic codes. Scan storage is mapped. Recording scans, redirects and advanced analytics require runtime implementation.
+
 `OrganisationQrUsage` maintains the number of saved, non-deleted QR codes belonging to each organisation.
 
 | Operation | Count Behaviour |
@@ -178,7 +180,7 @@ Counters are maintained summaries of QR records, not independent sources of QR o
 
 ### Transaction Management
 
-Quota reservation and QR code creation execute within a shared database transaction.
+The proposed quota reservation and QR write share one database transaction.
 
 ```mermaid
 flowchart TD
@@ -194,15 +196,15 @@ flowchart TD
     G -->|Yes| H["Commit Transaction"]
 ```
 
-Atomic conditional updates prevent concurrent requests from exceeding the organisation's quota.
+Planned atomic conditional updates will prevent concurrent requests from exceeding the organisation's quota.
 
-The counter row is initialised safely, and subscription changes are coordinated with quota reservations to preserve the applicable limit.
+The implementation will need to initialise the counter safely and coordinate subscription changes with quota reservations.
 
-Deletion and quota release are also transactional. A deleted record releases its quota once.
+The design also requires transactional deletion and a one-time quota release.
 
 ## Scan Analytics
 
-Dynamic QR redirects provide scan activity for reporting.
+The planned dynamic redirect workflow will record scans for reporting.
 
 Scan records and analytics counters are separate from QR creation counters.
 
@@ -248,7 +250,8 @@ The integration test design covers database persistence, public redirects, tenan
 | QR entities, type seeds and Fluent API mappings | Implemented |
 | QR generation, redirects, quota transactions and scan reporting | Design specified |
 | Shared `NexoraDbContext` and SQL Server registration | Implemented |
-| Migrations, QR runtime services, routes and automated business test cases | Not implemented |
+| SQL Server migrations and mapping tests | Implemented |
+| QR runtime services, routes and automated business tests | Planned |
 | Cache adoption, detailed analytics, retention and automated-traffic handling | Unspecified |
 
 The [database guide](../database/qr-manager.md) records configured constraints.

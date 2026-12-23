@@ -7,6 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="MailKit" Version="4.17.0" />
+    <ProjectReference Include="..\Infrastructure\Nexora.BackgroundTasks\Nexora.BackgroundTasks.csproj" />
     <PackageReference Include="AutoMapper" Version="16.3.0" />
     <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.1.1" />
     <PackageReference Include="Swashbuckle.AspNetCore.Swagger" Version="10.3.1" />

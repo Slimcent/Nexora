@@ -149,7 +149,7 @@ internal static class ServiceCollectionExtensions
         services.AddControllers(options =>
         {
             options.Filters.AddService<ValidationFilter>();
-        });
+        }).AddJsonOptions(options => options.JsonSerializerOptions.AllowDuplicateProperties = false);
 
         return services;
     }

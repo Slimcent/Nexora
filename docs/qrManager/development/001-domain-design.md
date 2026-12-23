@@ -35,6 +35,6 @@ The design includes unique public identifiers, non-negative usage counts, atomic
 
 **Design specified** — generation, redirects, scan reporting and atomic quota updates.
 
-**Not implemented** — persistence runtime, redirect endpoints and automated business tests.
+**Milestone scope** � This entry records the initial implementation. The [module architecture](../architecture.md#implementation-status) records the current status.
 
 [QRManager architecture](../architecture.md) · [QRManager decisions](../decisions.md)

@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Update="wwwroot/html/EmailTemplate.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Logging/nlog.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Remove=".env" />
     <None Update=".env" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />

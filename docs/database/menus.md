@@ -46,7 +46,7 @@ Menu operations use structured logging. Writes log successful outcomes at Inform
 
 ### Operational limits
 
-The menu endpoints currently accept requests without authorisation. Public deployment depends on the application-wide access-control implementation. Concurrent renames and reactivations can race the active-name check because the database does not enforce active-name uniqueness. Root creation serialises its name check and order assignment. Hierarchy editing and general cycle prevention remain unimplemented.
+Administrative menu endpoints declare the named authorisation policy and a Platform scope. Concurrent renames and reactivations can race the active-name check because the database does not enforce active-name uniqueness. Root creation serialises its name check and order assignment. Hierarchy editing and general cycle prevention remain unimplemented.
 
 ## Tables
 
