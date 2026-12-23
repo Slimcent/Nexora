@@ -8,27 +8,59 @@ public class UserClaimBlacklistConfiguration : IEntityTypeConfiguration<UserClai
 {
     public void Configure(EntityTypeBuilder<UserClaimBlacklist> builder)
     {
-        builder.ToTable("UserClaimBlacklist");
+        builder.ToTable("UserClaimBlacklist", table =>
+        {
+            table.HasCheckConstraint(
+                "CK_UserClaimBlacklist_ValidScope",
+                """
+                (
+                    ([UserId] IS NOT NULL AND [RoleId] IS NULL)
+                    OR
+                    ([UserId] IS NULL AND [OrganisationId] IS NOT NULL)
+                )
+                """);
+        });
 
         builder.HasKey(x => x.Id);
-        builder.Property(x => x.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
-        builder.Property(x => x.UserId).HasMaxLength(36).IsUnicode(false).IsRequired();
-        builder.Property(x => x.Claim).HasMaxLength(128).IsUnicode(false).IsRequired().UseCollation("Latin1_General_100_CI_AS");
-        builder.Property(x => x.MenuId).HasMaxLength(36).IsUnicode(false);
 
+        builder.Property(x => x.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
+        builder.Property(x => x.UserId).HasMaxLength(36).IsUnicode(false).IsRequired(false);
+        builder.Property(x => x.Claim).HasMaxLength(256).IsUnicode().IsRequired().UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(x => x.MenuId).HasMaxLength(36).IsUnicode(false);
         builder.Property(x => x.OrganisationId).HasMaxLength(36).IsUnicode(false);
-        builder.HasIndex(x => new { x.UserId, x.Claim }).IsUnique().HasFilter("[OrganisationId] IS NULL AND [MenuId] IS NULL");
-        builder.HasIndex(x => new { x.OrganisationId, x.UserId, x.Claim }).IsUnique().HasFilter("[OrganisationId] IS NOT NULL AND [MenuId] IS NULL");
-        builder.HasIndex(x => new { x.OrganisationId, x.UserId, x.Claim, x.MenuId }).IsUnique().HasFilter("[OrganisationId] IS NOT NULL AND [MenuId] IS NOT NULL");
-        builder.HasIndex(x => new { x.UserId, x.Claim, x.MenuId }).IsUnique().HasFilter("[OrganisationId] IS NULL AND [MenuId] IS NOT NULL");
+        builder.Property(x => x.RoleId).HasMaxLength(36).IsUnicode(false);
+
+        builder.HasIndex(x => new
+        {
+            x.UserId,
+            x.OrganisationId,
+            x.RoleId,
+            x.Claim
+        })
+        .IsUnique()
+        .HasFilter(null);
 
         builder.HasOne(x => x.Organisation)
-            .WithMany()
+            .WithMany(principal => principal.ClaimBlacklist)
             .HasForeignKey(x => x.OrganisationId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
-        builder.HasOne(x => x.Menu).WithMany().HasForeignKey(x => x.MenuId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.User)
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(x => x.Role)
+            .WithMany()
+            .HasForeignKey(x => x.RoleId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(x => x.Menu)
+            .WithMany()
+            .HasForeignKey(x => x.MenuId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         TrackerProperties.Configure(builder);
     }
 }

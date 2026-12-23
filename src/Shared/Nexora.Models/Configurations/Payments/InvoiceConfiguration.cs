@@ -24,7 +24,7 @@ public class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         builder.HasIndex(invoice => invoice.Number).IsUnique();
 
         builder.HasOne(invoice => invoice.Subscription)
-            .WithMany()
+            .WithMany(principal => principal.Invoices)
             .HasForeignKey(invoice => invoice.SubscriptionId)
             .OnDelete(DeleteBehavior.Restrict);
 

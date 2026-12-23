@@ -14,7 +14,7 @@ public class RoleTypeConfiguration : IEntityTypeConfiguration<RoleType>
         builder.Property(type => type.Name).IsRequired().HasMaxLength(50).IsUnicode();
         builder.HasIndex(type => type.Name).IsUnique();
 
-        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(AppConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
         builder.Property(entry => entry.IsSystemDefined).HasDefaultValue(false).IsConcurrencyToken();
         builder.HasIndex(entry => entry.Code).IsUnique();
 

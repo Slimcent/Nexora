@@ -13,4 +13,7 @@ public class SubscriptionStatus : ITracker, ISystemLookup
     public string? UpdatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public ICollection<Subscription> Subscriptions { get; set; } = new List<Subscription>();
+    public ICollection<SubscriptionHistory> HistoriesFromStatus { get; set; } = new List<SubscriptionHistory>();
+    public ICollection<SubscriptionHistory> HistoriesToStatus { get; set; } = new List<SubscriptionHistory>();
 }

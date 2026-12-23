@@ -1,3 +1,4 @@
+using Nexora.Models.Entities.SubscriptionManagement;
 using Microsoft.AspNetCore.Identity;
 using Nexora.Models.Interfaces;
 
@@ -16,6 +17,7 @@ public class ApplicationRole : IdentityRole<string>, ITracker, IAuditable, ISyst
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public RoleType RoleType { get; set; } = null!;
-    public ICollection<ApplicationUserRole> UserRoles { get; } = new List<ApplicationUserRole>();
-    public ICollection<ApplicationRoleClaim> RoleClaims { get; } = new List<ApplicationRoleClaim>();
+    public ICollection<ApplicationUserRole> UserRoles { get; set; } = new List<ApplicationUserRole>();
+    public ICollection<ApplicationRoleClaim> RoleClaims { get; set; } = new List<ApplicationRoleClaim>();
+    public ICollection<OrganisationInvitation> OrganisationInvitations { get; set; } = new List<OrganisationInvitation>();
 }

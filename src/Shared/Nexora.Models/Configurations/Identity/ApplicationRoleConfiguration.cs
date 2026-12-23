@@ -14,7 +14,7 @@ public class ApplicationRoleConfiguration : IEntityTypeConfiguration<Application
         builder.HasKey(role => role.Id);
         builder.Property(role => role.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
         builder.Property(role => role.Name).HasMaxLength(256).IsUnicode();
-        builder.Property(role => role.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
+        builder.Property(role => role.Code).IsRequired().HasMaxLength(AppConstants.MaxCodeLength).IsUnicode(false).UseCollation("Latin1_General_100_CI_AS");
         builder.Property(role => role.IsSystemDefined).HasDefaultValue(false).IsConcurrencyToken();
         builder.HasIndex(role => role.Code).IsUnique();
         builder.Property(role => role.NormalizedName).HasMaxLength(256).IsUnicode();

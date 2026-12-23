@@ -16,7 +16,7 @@ public class QrScanRecordConfiguration : IEntityTypeConfiguration<QrScanRecord>
         builder.HasIndex(scan => new { scan.QrCodeId, scan.ScannedAt });
 
         builder.HasOne(scan => scan.QrCode)
-            .WithMany()
+            .WithMany(principal => principal.ScanRecords)
             .HasForeignKey(scan => scan.QrCodeId)
             .OnDelete(DeleteBehavior.Restrict);
     }

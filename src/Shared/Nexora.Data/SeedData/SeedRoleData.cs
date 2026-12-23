@@ -1,6 +1,7 @@
 using Nexora.Models.Constants;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nexora.Data.Context;
 using Nexora.Models.Configurations;
@@ -10,13 +11,6 @@ namespace Nexora.Data.SeedData;
 
 internal static class SeedRoleData
 {
-    internal static Task SeedCustomerRole(SeedBatch batch, Seed seed, CancellationToken cancellationToken) =>
-        SeedRoles(batch, new Seed
-        {
-            Roles = [(SeedingConstants.Roles.CustomerCode, SeedingConstants.Roles.CustomerName,
-                SeedingConstants.Roles.CustomerDescription, SeedingConstants.RoleTypes.PlatformCode)]
-        }, cancellationToken);
-
     internal static async Task SeedRoles(SeedBatch batch, Seed seed, CancellationToken cancellationToken)
     {
         SeedBatch.ValidateDefinitionCodes(seed.Roles.Select(role => role.Code), nameof(ApplicationRole));
@@ -81,6 +75,26 @@ internal static class SeedRoleData
             {
                 throw new InvalidOperationException($"The foundation role {name} could not be created. {string.Join(", ", result.Errors.Select(error => error.Code))}");
             }
+        }
+    }
+
+    internal static async Task StandardiseSystemRoleNames(SeedBatch batch, Seed seed, CancellationToken cancellationToken)
+    {
+        Dictionary<string, string> names = Seed.Foundation.Roles.ToDictionary(x => x.Code, x => x.Name, StringComparer.OrdinalIgnoreCase);
+
+        List<ApplicationRole> roles = batch.Context.Roles.Local.Where(x => x.IsSystemDefined && names.ContainsKey(x.Code)).ToList();
+        string[] codes = names.Keys.Except(roles.Select(x => x.Code), StringComparer.OrdinalIgnoreCase).ToArray();
+        if (codes.Length > 0)
+        {
+            roles.AddRange(await batch.Context.Roles.AsTracking()
+                .Where(x => x.IsSystemDefined && codes.Contains(x.Code)).ToListAsync(cancellationToken));
+        }
+
+        UpperInvariantLookupNormalizer normalizer = new();
+        foreach (ApplicationRole role in roles)
+        {
+            role.Name = names[role.Code];
+            role.NormalizedName = normalizer.NormalizeName(role.Name);
         }
     }
 }

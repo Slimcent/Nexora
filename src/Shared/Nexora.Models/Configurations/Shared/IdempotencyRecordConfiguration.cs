@@ -28,7 +28,7 @@ public class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Idempoten
         builder.HasIndex(record => record.ExpiresAt);
 
         builder.HasOne(record => record.Organisation)
-            .WithMany()
+            .WithMany(principal => principal.IdempotencyRecords)
             .HasForeignKey(record => record.OrganisationId)
             .OnDelete(DeleteBehavior.Restrict);
 

@@ -1,4 +1,3 @@
-
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Nexora.Models.Entities.Menus;
@@ -25,8 +24,8 @@ public class MenuClaimConfiguration : IEntityTypeConfiguration<MenuClaim>
 
         builder.Property(menuClaim => menuClaim.ClaimValue)
             .IsRequired()
-            .HasMaxLength(128)
-            .IsUnicode(false);
+            .HasMaxLength(256)
+            .IsUnicode();
 
         builder.HasIndex(menuClaim => new
         {

@@ -2,7 +2,7 @@ using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.SubscriptionManagement;
 
-public class SubscriptionChange : ITracker
+public class SubscriptionHistory : ITracker
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string SubscriptionId { get; set; } = string.Empty;

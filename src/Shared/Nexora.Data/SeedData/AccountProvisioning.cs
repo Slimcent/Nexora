@@ -45,6 +45,12 @@ public static class AccountProvisioning
         (SeedAccount? Admin, SeedAccount? Customer) accounts, CancellationToken cancellationToken = default)
     {
         (SeedAccount? admin, SeedAccount? customer) = accounts;
+        if (customer is not null)
+        {
+            throw new AccountProvisioningValidationException([("Seed:CustomerUser", "OrganisationMembershipRequired",
+                "Customer provisioning requires an existing organisation context.")]);
+        }
+
         if (admin is null && customer is null)
         {
             return;
@@ -68,11 +74,6 @@ public static class AccountProvisioning
                     await CreateUser(context, users, admin, staff: true, token);
                 }
 
-                if (customer is not null)
-                {
-                    await CreateUser(context, users, customer, staff: false, token);
-                }
-
                 await transaction.CommitAsync(token);
             }, cancellationToken);
         }
@@ -94,10 +95,17 @@ public static class AccountProvisioning
             return null;
         }
 
+        if (!staff)
+        {
+            errors.Add(("Seed:CustomerUser", "OrganisationMembershipRequired",
+                "Use organisation registration to create a Customer with a valid organisation membership."));
+            return null;
+        }
+
         account ??= new SeedAccount();
         string section = staff ? "Seed:AdminUser" : "Seed:CustomerUser";
-        string roleCode = staff ? SeedingConstants.Roles.SuperAdminCode : SeedingConstants.Roles.CustomerCode;
-        string roleName = staff ? SeedingConstants.Roles.SuperAdminName : SeedingConstants.Roles.CustomerName;
+        string roleCode = SeedingConstants.Roles.SuperAdminCode;
+        string roleName = SeedingConstants.Roles.SuperAdminName;
         string typeCode = staff ? SeedingConstants.UserTypes.StaffCode : SeedingConstants.UserTypes.CustomerCode;
 
         bool validName = !string.IsNullOrWhiteSpace(account.UserName) && account.UserName.Length <= 256;
@@ -151,7 +159,7 @@ public static class AccountProvisioning
     private static async Task CreateUser(NexoraDbContext context, UserManager<ApplicationUser> users, SeedAccount account,
         bool staff, CancellationToken cancellationToken)
     {
-        string roleCode = staff ? SeedingConstants.Roles.SuperAdminCode : SeedingConstants.Roles.CustomerCode;
+        string roleCode = SeedingConstants.Roles.SuperAdminCode;
         string typeCode = staff ? SeedingConstants.UserTypes.StaffCode : SeedingConstants.UserTypes.CustomerCode;
         ApplicationRole role = await context.Roles.SingleAsync(role => role.Code == roleCode && role.Active
             && role.IsSystemDefined && role.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode, cancellationToken);
@@ -195,6 +203,7 @@ public static class AccountProvisioning
             user.Customer = new Customer();
         }
 
+        user.UserRoles.Add(new ApplicationUserRole { RoleId = role.Id });
         cancellationToken.ThrowIfCancellationRequested();
         IdentityResult creation = await users.CreateAsync(user, account.Password!);
         if (!creation.Succeeded)
@@ -202,12 +211,6 @@ public static class AccountProvisioning
             throw IdentityFailure(staff, creation, "UserName");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        IdentityResult assignment = await users.AddToRoleAsync(user, role.Name!);
-        if (!assignment.Succeeded)
-        {
-            throw IdentityFailure(staff, assignment, "Role");
-        }
     }
 
     private static AccountProvisioningValidationException IdentityFailure(bool staff, IdentityResult result, string defaultField)

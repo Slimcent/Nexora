@@ -11,23 +11,18 @@ public class PlanEntitlementConfiguration : IEntityTypeConfiguration<PlanEntitle
     {
         builder.ToTable("PlanEntitlements", table =>
         {
-            table.HasCheckConstraint("CK_PlanEntitlements_Limit", "[Limit] IS NULL OR [Limit] >= 0");
+            table.HasCheckConstraint("CK_PlanEntitlements_MaxStaticQrCodes", "[MaxStaticQrCodes] >= 0");
+            table.HasCheckConstraint("CK_PlanEntitlements_MaxDynamicQrCodes", "[MaxDynamicQrCodes] >= 0");
         });
         builder.HasKey(entitlement => entitlement.Id);
         builder.Property(entitlement => entitlement.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
-        builder.HasIndex(entitlement => new { entitlement.PlanId, entitlement.FeatureId }).IsUnique();
+        builder.HasIndex(entitlement => entitlement.PlanId).IsUnique();
 
         builder.Property(entitlement => entitlement.PlanId).HasMaxLength(36).IsUnicode(false);
-        builder.Property(entitlement => entitlement.FeatureId).HasMaxLength(36).IsUnicode(false);
 
         builder.HasOne(entitlement => entitlement.Plan)
-            .WithMany()
-            .HasForeignKey(entitlement => entitlement.PlanId)
-            .OnDelete(DeleteBehavior.Restrict);
-
-        builder.HasOne(entitlement => entitlement.Feature)
-            .WithMany()
-            .HasForeignKey(entitlement => entitlement.FeatureId)
+            .WithOne(principal => principal.Entitlement)
+            .HasForeignKey<PlanEntitlement>(entitlement => entitlement.PlanId)
             .OnDelete(DeleteBehavior.Restrict);
 
         TrackerProperties.Configure(builder);

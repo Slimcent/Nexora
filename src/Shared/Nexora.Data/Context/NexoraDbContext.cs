@@ -41,15 +41,11 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<Organisation> Organisations => Set<Organisation>();
     public DbSet<OrganisationInvitation> OrganisationInvitations => Set<OrganisationInvitation>();
     public DbSet<OrganisationMembership> OrganisationMemberships => Set<OrganisationMembership>();
-    public DbSet<Permission> Permissions => Set<Permission>();
-    public DbSet<OrganisationRoleClaim> OrganisationRoleClaims => Set<OrganisationRoleClaim>();
-    public DbSet<OrganisationUserClaim> OrganisationUserClaims => Set<OrganisationUserClaim>();
     public DbSet<Plan> Plans => Set<Plan>();
-    public DbSet<Feature> Features => Set<Feature>();
     public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();
     public DbSet<Subscription> Subscriptions => Set<Subscription>();
     public DbSet<SubscriptionStatus> SubscriptionStatuses => Set<SubscriptionStatus>();
-    public DbSet<SubscriptionChange> SubscriptionChanges => Set<SubscriptionChange>();
+    public DbSet<SubscriptionHistory> SubscriptionHistories => Set<SubscriptionHistory>();
 
     public DbSet<QrCode> QrCodes => Set<QrCode>();
     public DbSet<QrCodeType> QrCodeTypes => Set<QrCodeType>();

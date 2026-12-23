@@ -10,9 +10,21 @@ public class ApplicationRoleClaimConfiguration : IEntityTypeConfiguration<Applic
     {
         builder.ToTable("AspNetRoleClaims");
         builder.HasKey(claim => claim.Id);
+
         builder.Property(claim => claim.RoleId).HasMaxLength(36).IsUnicode(false);
+        builder.Property(claim => claim.MenuId).HasMaxLength(36).IsUnicode(false);
         builder.Property(claim => claim.ClaimType).IsRequired().HasMaxLength(256).IsUnicode();
-        builder.Property(claim => claim.ClaimValue).IsRequired().HasMaxLength(2048).IsUnicode();
+        builder.Property(claim => claim.ClaimValue).IsRequired().HasMaxLength(256).IsUnicode();
+
+        builder.HasIndex(claim => new
+        {
+            claim.RoleId,
+            claim.MenuId,
+            claim.ClaimType,
+            claim.ClaimValue
+        })
+        .IsUnique()
+        .HasFilter(null);
 
         builder.HasOne(claim => claim.Role)
             .WithMany(role => role.RoleClaims)
@@ -20,8 +32,6 @@ public class ApplicationRoleClaimConfiguration : IEntityTypeConfiguration<Applic
             .IsRequired()
             .OnDelete(DeleteBehavior.Cascade);
 
-        builder.Property(claim => claim.MenuId).HasMaxLength(36).IsUnicode(false);
-        builder.HasIndex(claim => new { claim.RoleId, claim.MenuId });
         builder.HasOne(claim => claim.Menu)
             .WithMany()
             .HasForeignKey(claim => claim.MenuId)

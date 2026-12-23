@@ -5,11 +5,11 @@ using Nexora.Models.Entities.SubscriptionManagement;
 
 namespace Nexora.Models.Configurations.SubscriptionManagement;
 
-public class SubscriptionChangeConfiguration : IEntityTypeConfiguration<SubscriptionChange>
+public class SubscriptionHistoryConfiguration : IEntityTypeConfiguration<SubscriptionHistory>
 {
-    public void Configure(EntityTypeBuilder<SubscriptionChange> builder)
+    public void Configure(EntityTypeBuilder<SubscriptionHistory> builder)
     {
-        builder.ToTable("SubscriptionChanges");
+        builder.ToTable("SubscriptionHistories");
         builder.HasKey(change => change.Id);
 
         builder.Property(change => change.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
@@ -20,27 +20,27 @@ public class SubscriptionChangeConfiguration : IEntityTypeConfiguration<Subscrip
         builder.HasIndex(change => new { change.SubscriptionId, change.EffectiveAt });
 
         builder.HasOne(change => change.Subscription)
-            .WithMany()
+            .WithMany(principal => principal.Histories)
             .HasForeignKey(change => change.SubscriptionId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(change => change.PreviousPlan)
-            .WithMany()
+            .WithMany(principal => principal.HistoriesFromPlan)
             .HasForeignKey(change => change.PreviousPlanId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(change => change.NewPlan)
-            .WithMany()
+            .WithMany(principal => principal.HistoriesToPlan)
             .HasForeignKey(change => change.NewPlanId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(change => change.PreviousStatus)
-            .WithMany()
+            .WithMany(principal => principal.HistoriesFromStatus)
             .HasForeignKey(change => change.PreviousStatusId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(change => change.NewStatus)
-            .WithMany()
+            .WithMany(principal => principal.HistoriesToStatus)
             .HasForeignKey(change => change.NewStatusId)
             .OnDelete(DeleteBehavior.Restrict);
 

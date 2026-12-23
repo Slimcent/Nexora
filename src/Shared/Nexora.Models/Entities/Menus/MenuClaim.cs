@@ -15,7 +15,6 @@ public class MenuClaim : ITracker, IAuditable
     public string? UpdatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
-
     public Menu Menu { get; set; } = null!;
     public RoleType RoleType { get; set; } = null!;
 }

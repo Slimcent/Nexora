@@ -28,7 +28,6 @@ internal sealed class SqliteTestDatabase : IDisposable
             SeedApplicationData.EnsurePopulated(context).GetAwaiter().GetResult();
             context.MenuClaims.ExecuteDelete();
             context.Menus.ExecuteDelete();
-            context.Permissions.ExecuteDelete();
             context.RoleClaims.ExecuteDelete();
             context.AuditTrails.ExecuteDelete();
             context.SeedHistory.ExecuteDelete();

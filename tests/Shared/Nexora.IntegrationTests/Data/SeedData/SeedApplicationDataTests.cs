@@ -20,8 +20,8 @@ public class SeedApplicationDataTests
             AuditOutcomes = [],
             Genders = [(SeedingConstants.Genders.MaleCode, ""), ("male", "Male")],
             RoleTypes = [("PLATFORM", "Platform"), ("PLATFORM", "Platform")],
-            Roles = [(SeedingConstants.Roles.SuperAdminCode, "SuperAdmin", "Platform administrator", "UNKNOWN"),
-                ("super_admin", "SuperAdmin", "", "UNKNOWN")]
+            Roles = [(SeedingConstants.Roles.SuperAdminCode, "super-admin", "Platform administrator", "UNKNOWN"),
+                ("super_admin", "super-admin", "", "UNKNOWN")]
         };
 
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() =>
@@ -35,7 +35,7 @@ public class SeedApplicationDataTests
         Assert.Contains("Gender names must contain", error.Message);
         Assert.Contains("Genders must include Female", error.Message);
         Assert.Contains("Each role must reference a defined role type", error.Message);
-        Assert.Contains("Roles must include Member", error.Message);
+        Assert.Contains("Roles must include member", error.Message);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public class SeedApplicationDataTests
         Assert.Equal(SeedApplicationData.Operations.Count, await context.SeedHistory.CountAsync());
         Assert.Equal(expected.UserTypes.Count, await context.UserTypes.CountAsync());
         Assert.Equal(expected.RoleTypes.Count, await context.RoleTypes.CountAsync());
-        Assert.Equal(expected.Roles.Count + 1, await context.Roles.CountAsync());
+        Assert.Equal(expected.Roles.Count, await context.Roles.CountAsync());
         Assert.Equal(expected.Genders.Count, await context.Genders.CountAsync());
         Assert.Equal(expected.AuditOutcomes.Count, await context.AuditOutcomes.CountAsync());
         Assert.Equal(expected.QrCodeTypes.Count, await context.QrCodeTypes.CountAsync());
@@ -109,7 +109,7 @@ public class SeedApplicationDataTests
         Assert.Equal(expected.InvoiceStatuses.Count, await context.InvoiceStatuses.CountAsync());
         Assert.Equal(expected.PaymentStatuses.Count, await context.PaymentStatuses.CountAsync());
         Assert.False(await context.Users.AnyAsync());
-        Assert.Equal(empty ? expected.Roles.Count + 1 : 1,
+        Assert.Equal(empty ? expected.Roles.Count : 1,
             await context.AuditTrails.CountAsync(audit => audit.EntityType == nameof(ApplicationRole)));
         ApplicationRole member = await context.Roles.Include(role => role.RoleType).SingleAsync(role => role.Code == SeedingConstants.Roles.MemberCode);
         Assert.Equal("MEMBER", member.NormalizedName);
@@ -136,6 +136,7 @@ public class SeedApplicationDataTests
             Name = "Existing member",
             NormalizedName = "EXISTING MEMBER",
             Description = "Existing description",
+            IsSystemDefined = true,
             RoleType = organisation
         };
         Gender gender = new() { Id = 42, Code = SeedingConstants.Genders.MaleCode, Name = "Existing display name" };
@@ -145,7 +146,7 @@ public class SeedApplicationDataTests
         await SeedApplicationData.EnsurePopulated(context);
         await SeedApplicationData.EnsurePopulated(context);
 
-        Assert.Equal(Seed.Foundation.Roles.Count + 1, await context.Roles.CountAsync());
+        Assert.Equal(Seed.Foundation.Roles.Count, await context.Roles.CountAsync());
         Assert.Equal(Seed.Foundation.Genders.Count, await context.Genders.CountAsync());
         Assert.Equal(role.Id, await context.Roles.Where(entry => entry.Code == role.Code).Select(entry => entry.Id).SingleAsync());
         Assert.Equal(organisation.Id, await context.Roles.Where(entry => entry.Code == SeedingConstants.Roles.OwnerCode)
