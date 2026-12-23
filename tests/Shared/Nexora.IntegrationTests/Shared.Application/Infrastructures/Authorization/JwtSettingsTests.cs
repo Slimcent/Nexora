@@ -183,6 +183,12 @@ internal static class JwtTestConfiguration
         ["JwtSettings:Secret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
         ["JwtSettings:Expires"] = "2",
         ["JwtSettings:Issuer"] = "test-issuer",
-        ["JwtSettings:Audience"] = "test-audience"
+        ["JwtSettings:Audience"] = "test-audience",
+        ["EmailSettings:Server"] = "localhost",
+        ["EmailSettings:Port"] = "587",
+        ["EmailSettings:AppUrl"] = "https://app.example.test",
+        ["EmailSettings:SenderEmail"] = "sender@example.test",
+        ["EmailSettings:SenderName"] = "Test sender",
+        ["EmailSettings:Password"] = "fake-test-password"
     };
 }

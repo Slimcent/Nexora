@@ -98,14 +98,25 @@ public class AuthorizationBoundaryTests
         Organisation second = new() { Name = "Second organisation" };
         ApplicationRole organisationRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         ApplicationRole organisationReplacement = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.AdminCode);
-        ApplicationRole platformRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.CustomerCode);
         ApplicationRole platformReplacement = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
+        ApplicationRole platformRole = new() { Name = "Previous platform role", NormalizedName = "PREVIOUS PLATFORM ROLE", Code = "PREVIOUS_PLATFORM", RoleTypeId = platformReplacement.RoleTypeId };
+        context.Roles.Add(platformRole);
 
         bool platformBranch = scenario is "platform" or "organisation grant on platform branch"
             or "malformed organisation query" or "empty organisation query" or "malformed organisation body"
             or "global blacklist on platform" or "inactive role type" or "mixed replacement roles" or "same role retry" or "same role bulk"
             or "completed replacement retry" or "completed inactive replacement retry";
         bool platformGrant = (platformBranch && scenario != "organisation grant on platform branch") || scenario == "platform grant on organisation branch";
+        long staffTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
+        if (platformGrant)
+        {
+            caller.UserTypeId = staffTypeId;
+        }
+        if (platformBranch)
+        {
+            subject.UserTypeId = staffTypeId;
+            secondSubject.UserTypeId = staffTypeId;
+        }
         bool anotherOrganisation = scenario is "other organisation" or "dual membership with different selected organisation";
         bool foreignSubject = scenario == "target is only a member elsewhere";
         Organisation target = anotherOrganisation ? second : first;
@@ -134,14 +145,18 @@ public class AuthorizationBoundaryTests
             await context.RoleTypes.Where(x => x.Id == replacement.RoleTypeId).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Active, false));
         }
 
-        OrganisationMembership callerMembership = new() { Organisation = first, UserId = caller.Id, RoleId = organisationRole.Active ? organisationRole.Id : organisationReplacement.Id };
-        context.AddRange(first, second, callerMembership);
+        OrganisationMembership callerMembership = new() { Organisation = first, UserId = caller.Id, IsCurrent = true };
+        context.AddRange(first, second);
+        if (!platformGrant)
+        {
+            context.UserRoles.Add(new ApplicationUserRole { UserId = caller.Id, OrganisationMembership = callerMembership, Role = organisationRole.Active ? organisationRole : organisationReplacement });
+        }
         if (scenario == "dual membership with different selected organisation")
         {
-            context.OrganisationMemberships.Add(new OrganisationMembership { Organisation = second, UserId = caller.Id, RoleId = organisationRole.Id });
+            context.UserRoles.Add(new ApplicationUserRole { UserId = caller.Id, Role = organisationRole, OrganisationMembership = new OrganisationMembership { Organisation = second, UserId = caller.Id } });
         }
 
-        OrganisationMembership subjectMembership = new() { Organisation = foreignSubject ? second : target, UserId = subject.Id, RoleId = previous.Id };
+        OrganisationMembership subjectMembership = new() { Organisation = foreignSubject ? second : target, UserId = subject.Id };
         if (platformBranch && replacing)
         {
             string assignedRoleId = scenario is "completed replacement retry" or "completed inactive replacement retry" ? replacement.Id : previous.Id;
@@ -150,10 +165,10 @@ public class AuthorizationBoundaryTests
         }
         else if (!platformBranch && operation is not ("add-user-to-role" or "add-users-to-role"))
         {
-            context.OrganisationMemberships.Add(subjectMembership);
+            context.UserRoles.Add(new ApplicationUserRole { UserId = subject.Id, Role = previous, OrganisationMembership = subjectMembership });
             if (replacing)
             {
-                context.OrganisationMemberships.Add(new OrganisationMembership { Organisation = target, UserId = secondSubject.Id, RoleId = previous.Id });
+                context.UserRoles.Add(new ApplicationUserRole { UserId = secondSubject.Id, Role = previous, OrganisationMembership = new OrganisationMembership { Organisation = target, UserId = secondSubject.Id } });
             }
         }
 
@@ -163,23 +178,14 @@ public class AuthorizationBoundaryTests
         }
         else if (scenario != "no endpoint grant")
         {
-            Permission endpointPermission = new() { Name = operation, ClaimValue = operation, RoleTypeId = organisationRole.RoleTypeId };
-            context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = callerMembership, Permission = endpointPermission });
+            context.UserClaims.Add(new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = callerMembership, ClaimType = "permission", ClaimValue = operation });
         }
 
         Menu menu = new() { Name = "Reports" };
-        Permission selected = new() { Name = "Read reports", ClaimValue = SelectedClaim, RoleTypeId = previous.RoleTypeId };
-        context.AddRange(selected, new MenuClaim { Menu = menu, ClaimValue = SelectedClaim, RoleTypeId = previous.RoleTypeId });
+        context.MenuClaims.Add(new MenuClaim { Menu = menu, ClaimValue = SelectedClaim, RoleTypeId = previous.RoleTypeId });
         if (operation == "get-role-claims")
         {
-            if (platformBranch)
-            {
-                context.RoleClaims.Add(new ApplicationRoleClaim { RoleId = previous.Id, ClaimType = "permission", ClaimValue = SelectedClaim, Active = true });
-            }
-            else
-            {
-                context.OrganisationRoleClaims.Add(new OrganisationRoleClaim { Organisation = target, RoleId = previous.Id, Permission = selected });
-            }
+            context.RoleClaims.Add(new ApplicationRoleClaim { RoleId = previous.Id, ClaimType = "permission", ClaimValue = SelectedClaim, Active = true });
         }
         if (operation is "get-user-claims" or "get-all-user-claims")
         {
@@ -189,7 +195,7 @@ public class AuthorizationBoundaryTests
             }
             else
             {
-                context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = subjectMembership, Permission = selected });
+                context.UserClaims.Add(new ApplicationUserClaim { UserId = subject.Id, OrganisationMembership = subjectMembership, ClaimType = "permission", ClaimValue = SelectedClaim });
             }
         }
         if (scenario is "blacklisted" or "global blacklist on platform" or "unrelated menu organisation blacklist")
@@ -199,16 +205,27 @@ public class AuthorizationBoundaryTests
         }
 
         await context.SaveChangesAsync();
-        await RoleClaimsApiTests.Authenticate(app, client, caller, platformBranch && platformGrant ? null : first.Id);
+        await RoleClaimsApiTests.Authenticate(app, client, caller, platformGrant ? null : first.Id);
 
-        string? organisationId = platformBranch ? null : target.Id;
+        // Role claim writes update the role catalogue. Scoped restrictions use the blacklist endpoints.
+        string? organisationId = platformBranch || (operation == "update-role-claims" && scenario == "platform grant on organisation branch")
+            ? null : target.Id;
         (HttpMethod verb, string route, object? body) = SharedRequest(operation, previous, replacement, subject, secondSubject, organisationId, menu.Id);
         (route, body) = ApplyRequestCase(scenario, route, body, first.Id, second.Id, subject.Id, previous.Id);
         HttpStatusCode expected = scenario switch
         {
+            "same organisation" when operation == "update-role-claims" => HttpStatusCode.Forbidden,
             "platform" or "same organisation" or "inactive previous role" or "same role retry" or "completed replacement retry" or "completed inactive replacement retry" => HttpStatusCode.OK,
-            "same role bulk" => HttpStatusCode.BadRequest,
-            "target is only a member elsewhere" => HttpStatusCode.NotFound,
+            "platform grant on organisation branch" when operation is "add-user-to-role" or "add-users-to-role" or "remove-user-from-role"
+                or "remove-users-from-role" or "add-user-claims" or "replace-user-claims" or "update-role-claims"
+                or "get-role-claims" or "get-user-claims" or "get-all-user-claims" => HttpStatusCode.OK,
+            "same role bulk" or "mixed replacement roles" or "missing role query identifier" or "missing query identifier"
+                or "mixed query prefixes" or "empty JSON identifier" or "missing JSON role" or "malformed organisation body"
+                or "malformed organisation query" or "empty organisation query" or "repeated query identifier" or "conflicting query identifier"
+                or "repeated role query identifier" or "duplicate JSON identifier"
+                or "duplicate JSON role" or "duplicate JSON organisation" => HttpStatusCode.BadRequest,
+            "target is only a member elsewhere" or "unknown target role" or "unknown replacement role" => HttpStatusCode.NotFound,
+            "inactive replacement role" or "inactive role type" => HttpStatusCode.Conflict,
             _ => HttpStatusCode.Forbidden
         };
         bool noWrite = scenario is "same role retry" or "completed replacement retry" or "completed inactive replacement retry";
@@ -227,10 +244,11 @@ public class AuthorizationBoundaryTests
         await using NexoraDbContext context = database.CreateContext();
         ApplicationUser caller = await RoleClaimsApiTests.AddUser(context, "caller");
         ApplicationUser subject = await RoleClaimsApiTests.AddUser(context, "subject");
-        string previousCode = organisationScope ? SeedingConstants.Roles.MemberCode : SeedingConstants.Roles.CustomerCode;
         string replacementCode = organisationScope ? SeedingConstants.Roles.AdminCode : SeedingConstants.Roles.SupportCode;
-        ApplicationRole previous = await context.Roles.SingleAsync(x => x.Code == previousCode);
         ApplicationRole replacement = await context.Roles.SingleAsync(x => x.Code == replacementCode);
+        ApplicationRole previous = organisationScope
+            ? await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode)
+            : new ApplicationRole { Name = "Previous platform role", NormalizedName = "PREVIOUS PLATFORM ROLE", Code = "PREVIOUS_PLATFORM", RoleTypeId = replacement.RoleTypeId };
         replacement.Active = false;
         string? organisationId = null;
 
@@ -238,14 +256,19 @@ public class AuthorizationBoundaryTests
         {
             Organisation organisation = new() { Name = "Retry organisation" };
             organisationId = organisation.Id;
-            OrganisationMembership callerMembership = new() { Organisation = organisation, UserId = caller.Id, RoleId = previous.Id };
-            Permission permission = new() { Name = operation, ClaimValue = operation, RoleTypeId = previous.RoleTypeId };
-            context.AddRange(new OrganisationUserClaim { OrganisationMembership = callerMembership, Permission = permission },
-                new OrganisationMembership { Organisation = organisation, UserId = subject.Id, RoleId = replacement.Id });
+            OrganisationMembership callerMembership = new() { Organisation = organisation, UserId = caller.Id, IsCurrent = true };
+            OrganisationMembership subjectMembership = new() { Organisation = organisation, UserId = subject.Id };
+            context.AddRange(
+                new ApplicationUserRole { UserId = caller.Id, Role = previous, OrganisationMembership = callerMembership },
+                new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = callerMembership, ClaimType = "permission", ClaimValue = operation },
+                new ApplicationUserRole { UserId = subject.Id, Role = replacement, OrganisationMembership = subjectMembership });
         }
         else
         {
-            context.AddRange(new ApplicationUserClaim { UserId = caller.Id, ClaimType = "permission", ClaimValue = operation },
+            long staffTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
+            caller.UserTypeId = staffTypeId;
+            subject.UserTypeId = staffTypeId;
+            context.AddRange(previous, new ApplicationUserClaim { UserId = caller.Id, ClaimType = "permission", ClaimValue = operation },
                 new ApplicationUserRole { UserId = subject.Id, RoleId = replacement.Id });
         }
 
@@ -258,16 +281,8 @@ public class AuthorizationBoundaryTests
             await using NexoraDbContext concurrentContext = database.CreateContext();
             if (restorePreviousRole)
             {
-                if (organisationScope)
-                {
-                    OrganisationMembership membership = await concurrentContext.OrganisationMemberships.SingleAsync(
-                        x => x.UserId == subject.Id && x.OrganisationId == organisationId);
-                    membership.RoleId = previous.Id;
-                }
-                else
-                {
-                    concurrentContext.UserRoles.Add(new ApplicationUserRole { UserId = subject.Id, RoleId = previous.Id });
-                }
+                ApplicationUserRole assignment = await concurrentContext.UserRoles.SingleAsync(x => x.UserId == subject.Id && x.RoleId == replacement.Id);
+                assignment.RoleId = previous.Id;
 
                 await concurrentContext.SaveChangesAsync();
             }
@@ -314,11 +329,11 @@ public class AuthorizationBoundaryTests
         ApplicationRole organisationRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         long platformType = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Organisation organisation = new() { Name = "Organisation" };
-        OrganisationMembership membership = new() { Organisation = organisation, UserId = caller.Id, RoleId = organisationRole.Id };
-        Permission grant = new() { ClaimValue = operation, Name = operation, RoleTypeId = organisationRole.RoleTypeId };
+        OrganisationMembership membership = new() { Organisation = organisation, UserId = caller.Id, IsCurrent = true };
         ApplicationRole role = new() { Name = "Existing custom role", Code = "CUSTOM_ROLE", RoleTypeId = platformType };
         Menu menu = new() { Name = "Original menu" };
-        context.AddRange(new OrganisationUserClaim { OrganisationMembership = membership, Permission = grant }, role, menu);
+        context.AddRange(new ApplicationUserRole { UserId = caller.Id, Role = organisationRole, OrganisationMembership = membership },
+            new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = membership, ClaimType = "permission", ClaimValue = operation }, role, menu);
         await context.SaveChangesAsync();
         await RoleClaimsApiTests.Authenticate(app, client, caller, organisation.Id);
 
@@ -360,15 +375,16 @@ public class AuthorizationBoundaryTests
         ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         long platformType = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Organisation organisation = new() { Name = "Organisation" };
-        OrganisationMembership membership = new() { Organisation = organisation, UserId = caller.Id, RoleId = role.Id };
-        Permission grant = new() { ClaimValue = operation, Name = operation, RoleTypeId = role.RoleTypeId };
-        context.AddRange(new OrganisationUserClaim { OrganisationMembership = membership, Permission = grant },
-            new Permission { Name = "Platform catalogue entry", ClaimValue = "platform-catalogue-entry", RoleTypeId = platformType });
+        OrganisationMembership membership = new() { Organisation = organisation, UserId = caller.Id, IsCurrent = true };
+        context.AddRange(new ApplicationUserRole { UserId = caller.Id, Role = role, OrganisationMembership = membership },
+            new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = membership, ClaimType = "permission", ClaimValue = operation },
+            new MenuClaim { Menu = new Menu { Name = "Platform catalogue" }, ClaimValue = "platform-catalogue-entry", RoleTypeId = platformType });
         await context.SaveChangesAsync();
         await RoleClaimsApiTests.Authenticate(app, client, caller, organisation.Id);
         using HttpResponseMessage denied = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
 
+        caller.UserTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
         if (roleGrant)
         {
             ApplicationRole platformRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
@@ -493,12 +509,10 @@ public class AuthorizationBoundaryTests
 
     private static async Task<WriteState> ReadState(NexoraDbContext context) => new(
         await ReadRows(context.Roles.Select(x => x.Id + ":" + x.Name + ":" + x.Code + ":" + x.Active)),
-        await ReadRows(context.UserRoles.Select(x => x.UserId + ":" + x.RoleId + ":" + x.Active)),
-        await ReadRows(context.OrganisationMemberships.Select(x => x.Id + ":" + x.UserId + ":" + x.OrganisationId + ":" + x.RoleId + ":" + x.Active)),
+        await ReadRows(context.UserRoles.Select(x => x.UserId + ":" + x.RoleId + ":" + (x.OrganisationMembershipId ?? "") + ":" + x.Active)),
+        await ReadRows(context.OrganisationMemberships.Select(x => x.Id + ":" + x.UserId + ":" + x.OrganisationId + ":" + x.Active + ":" + x.IsCurrent)),
         await ReadRows(context.RoleClaims.Select(x => x.RoleId + ":" + x.ClaimValue + ":" + x.Active)),
-        await ReadRows(context.UserClaims.Select(x => x.UserId + ":" + x.ClaimValue + ":" + x.Active)),
-        await ReadRows(context.OrganisationRoleClaims.Select(x => x.Id + ":" + x.Active)),
-        await ReadRows(context.OrganisationUserClaims.Select(x => x.Id + ":" + x.Active)),
+        await ReadRows(context.UserClaims.Select(x => x.UserId + ":" + (x.OrganisationMembershipId ?? "") + ":" + x.ClaimValue + ":" + x.Active)),
         await ReadRows(context.UserClaimBlacklist.Select(x => x.Id + ":" + x.Active)),
         await ReadRows(context.Menus.Select(x => x.Id + ":" + x.Name + ":" + x.Active)),
         await context.AuditTrails.CountAsync());
@@ -507,7 +521,7 @@ public class AuthorizationBoundaryTests
         string.Join("|", (await query.ToListAsync()).Order(StringComparer.Ordinal));
 
     private sealed record WriteState(string Roles, string UserRoles, string Memberships, string RoleClaims, string UserClaims,
-        string OrganisationRoleClaims, string OrganisationUserClaims, string Blacklist, string Menus, int Audits)
+        string Blacklist, string Menus, int Audits)
     {
         public IEnumerable<string> ChangedFields(WriteState after)
         {
@@ -516,8 +530,6 @@ public class AuthorizationBoundaryTests
             if (Memberships != after.Memberships) yield return nameof(Memberships);
             if (RoleClaims != after.RoleClaims) yield return nameof(RoleClaims);
             if (UserClaims != after.UserClaims) yield return nameof(UserClaims);
-            if (OrganisationRoleClaims != after.OrganisationRoleClaims) yield return nameof(OrganisationRoleClaims);
-            if (OrganisationUserClaims != after.OrganisationUserClaims) yield return nameof(OrganisationUserClaims);
             if (Blacklist != after.Blacklist) yield return nameof(Blacklist);
             if (Menus != after.Menus) yield return nameof(Menus);
             if (Audits != after.Audits) yield return nameof(Audits);

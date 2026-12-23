@@ -1,4 +1,3 @@
-
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -7,10 +6,10 @@ using Microsoft.Extensions.Logging;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Constants;
 using Nexora.Models.Entities.Identity;
-using Nexora.Models.Entities.SubscriptionManagement;
 using Nexora.Models.Enums;
 using Nexora.Models.Extensions;
 using Shared.Application.Interfaces;
+using System.Security.Claims;
 
 namespace Shared.Application.Infrastructures.Authorization;
 
@@ -19,13 +18,10 @@ public class CustomAuthorizationHandler : AuthorizationHandler<AuthorizationRequ
     private readonly IHttpContextAccessor _contextAccessor;
     private readonly IRepository<ApplicationUser> _userRepo;
     private readonly IRepository<ApplicationUserRole> _userRoleRepo;
+    private readonly IRepository<ApplicationRoleClaim> _roleClaimRepo;
     private readonly IRepository<ApplicationUserClaim> _userClaimRepo;
-    private readonly IRepository<OrganisationMembership> _membershipRepo;
-    private readonly IRepository<OrganisationRoleClaim> _organisationRolePermissionRepo;
-    private readonly IRepository<OrganisationUserClaim> _organisationUserPermissionRepo;
     private readonly IRepository<UserClaimBlacklist> _blacklistRepo;
     private readonly ILogger<CustomAuthorizationHandler> _logger;
-    private readonly IAuthorizationScopeResolver _authorizationScopeResolver;
 
     public CustomAuthorizationHandler(IServiceFactory serviceFactory)
     {
@@ -33,13 +29,10 @@ public class CustomAuthorizationHandler : AuthorizationHandler<AuthorizationRequ
 
         _userRepo = unitOfWork.GetRepository<ApplicationUser>();
         _userRoleRepo = unitOfWork.GetRepository<ApplicationUserRole>();
+        _roleClaimRepo = unitOfWork.GetRepository<ApplicationRoleClaim>();
         _userClaimRepo = unitOfWork.GetRepository<ApplicationUserClaim>();
-        _membershipRepo = unitOfWork.GetRepository<OrganisationMembership>();
-        _organisationRolePermissionRepo = unitOfWork.GetRepository<OrganisationRoleClaim>();
-        _organisationUserPermissionRepo = unitOfWork.GetRepository<OrganisationUserClaim>();
         _blacklistRepo = unitOfWork.GetRepository<UserClaimBlacklist>();
         _contextAccessor = serviceFactory.GetService<IHttpContextAccessor>();
-        _authorizationScopeResolver = serviceFactory.GetService<IAuthorizationScopeResolver>();
         _logger = serviceFactory.GetService<ILogger<CustomAuthorizationHandler>>();
     }
 
@@ -73,54 +66,38 @@ public class CustomAuthorizationHandler : AuthorizationHandler<AuthorizationRequ
             return;
         }
 
-        CancellationToken cancellationToken = _contextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None;
+        AuthorizationScopeAttribute? scopeAttribute = endpoint?
+            .Metadata
+            .GetMetadata<AuthorizationScopeAttribute>();
 
-        bool userActive = await _userRepo.GetQueryable().AnyAsync(user => user.Id == userId && user.Active, cancellationToken);
-
-        if (!userActive)
+        if (scopeAttribute is null)
         {
             context.Fail();
             return;
         }
 
-        // Platform role claims.
-        List<ApplicationUserRole> userRoles = await _userRoleRepo.GetQueryable()
-            .Include(userRole => userRole.Role).ThenInclude(role => role.RoleType)
-            .Include(userRole => userRole.Role).ThenInclude(role => role.RoleClaims)
-            .Where(userRole => userRole.UserId == userId)
-            .ToListAsync(cancellationToken);
+        CancellationToken cancellationToken = _contextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None;
 
-        foreach (ApplicationUserRole userRole in userRoles)
+        ApplicationUser? user = await _userRepo.GetQueryable(x => x.Id == userId && x.Active)
+            .Include(x => x.UserType)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (user?.UserType is not { Active: true })
         {
-            _logger.LogDebug("Authorization caller role. UserId: {UserId}, RoleId: {RoleId}, RoleName: {RoleName}, RoleType: {RoleType}, AssignmentActive: {AssignmentActive}",
-                userId,
-                userRole.RoleId,
-                userRole.Role.Name,
-                userRole.Role.RoleType.Code,
-                userRole.Active);
+            context.Fail();
+            return;
         }
 
-        bool userRoleHasClaim = userRoles.Any(userRole => userRole.Active && userRole.Role.Active && userRole.Role.RoleType.Active
-            && userRole.Role.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode
-            && userRole.Role.RoleClaims.Any(roleClaim => roleClaim.Active
-            && roleClaim.ClaimType == SeedingConstants.Administration.ClaimType
-            && roleClaim.ClaimValue != null
-            && roleClaim.ClaimValue.Trim().ToLowerInvariant() == routeClaim));
+        bool isStaff = user.UserType.Code == AppConstants.UserTypes.StaffCode;
+        bool isCustomer = user.UserType.Code == AppConstants.UserTypes.CustomerCode;
 
-        // Direct Platform user claims.
-        IEnumerable<ApplicationUserClaim> userClaims = await _userClaimRepo.GetByAsync(userClaim => userClaim.UserId == userId);
+        if (!isStaff && !isCustomer)
+        {
+            context.Fail();
+            return;
+        }
 
-        bool userClaimHasClaim = userClaims.Any(userClaim => userClaim.Active
-            && userClaim.ClaimType == SeedingConstants.Administration.ClaimType && userClaim.ClaimValue != null
-            && userClaim.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
-
-        bool platformHasClaim = userRoleHasClaim || userClaimHasClaim;
-
-        // Organisation role and direct user claims.
-        bool organisationRoleHasClaim = false;
-        bool organisationUserHasClaim = false;
-
-        List<System.Security.Claims.Claim> organisationClaims = context.User.FindAll("organisation_id").ToList();
+        List<Claim> organisationClaims = context.User.FindAll("organisation_id").ToList();
 
         if (organisationClaims.Count > 1)
         {
@@ -129,149 +106,105 @@ public class CustomAuthorizationHandler : AuthorizationHandler<AuthorizationRequ
         }
 
         string? organisationId = organisationClaims.FirstOrDefault()?.Value;
-
-        if (!string.IsNullOrWhiteSpace(organisationId))
-        {
-            OrganisationMembership? membership = await _membershipRepo.GetQueryable().Include(membership => membership.Organisation)
-                .Include(membership => membership.Role).ThenInclude(role => role.RoleType)
-                .FirstOrDefaultAsync(membership => membership.UserId == userId && membership.OrganisationId == organisationId
-                    && membership.Active && membership.Organisation.Active && membership.Role.Active
-                    && membership.Role.RoleType.Active
-                    && membership.Role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode, cancellationToken);
-
-            if (membership is not null)
-            {
-                _logger.LogDebug("Authorization caller Organisation role. UserId: {UserId}, RoleId: {RoleId}, RoleName: {RoleName}, RoleType: {RoleType}, OrganisationId: {OrganisationId}, Endpoint: {Endpoint}",
-                    userId,
-                    membership.RoleId,
-                    membership.Role.Name,
-                    membership.Role.RoleType.Code,
-                    membership.OrganisationId,
-                    routeClaim);
-
-                List<OrganisationRoleClaim> roleClaims = await _organisationRolePermissionRepo.GetQueryable()
-                    .Include(roleClaim => roleClaim.Permission).ThenInclude(permission => permission.RoleType)
-                    .Where(roleClaim => roleClaim.OrganisationId == membership.OrganisationId
-                        && roleClaim.RoleId == membership.RoleId)
-                    .ToListAsync(cancellationToken);
-
-                List<OrganisationUserClaim> userOrganisationClaims = await _organisationUserPermissionRepo.GetQueryable()
-                    .Include(userClaim => userClaim.Permission).ThenInclude(permission => permission.RoleType)
-                    .Where(userClaim => userClaim.OrganisationMembershipId == membership.Id)
-                    .ToListAsync(cancellationToken);
-
-                organisationRoleHasClaim = roleClaims.Any(roleClaim => roleClaim.Active && roleClaim.Permission.Active
-                    && roleClaim.Permission.RoleType.Active
-                    && roleClaim.Permission.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode
-                    && roleClaim.Permission.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
-
-                organisationUserHasClaim = userOrganisationClaims.Any(userClaim => userClaim.Active && userClaim.Permission.Active
-                    && userClaim.Permission.RoleType.Active && userClaim.Permission.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode
-                    && userClaim.Permission.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
-            }
-        }
-
-        bool organisationHasClaim = organisationRoleHasClaim || organisationUserHasClaim;
-
-        // A blacklisted claim denies access regardless of its role, user claim or menu.
-        bool isBlacklisted = await _blacklistRepo.GetQueryable().AnyAsync(blacklist => blacklist.UserId == userId
-            && blacklist.Active && blacklist.Claim.Trim().ToLower() == routeClaim
-            && (blacklist.OrganisationId == null || (organisationId != null && blacklist.OrganisationId == organisationId)),
-                cancellationToken);
-
-        AuthorizationScopeAttribute? scopeAttribute = endpoint?
-            .Metadata
-            .GetMetadata<AuthorizationScopeAttribute>();
-
-        if (scopeAttribute is null)
-        {
-            _logger.LogWarning("Authorization denied for user {UserId}. Endpoint {RouteClaim} has no authorization scope.",
-                userId,
-                routeClaim);
-
-            context.Fail();
-            return;
-        }
+        string? organisationRoleId = null;
 
         AuthorizationScope scope = scopeAttribute.Scope;
 
-        string? requestedOrganisationId = null;
+        bool platformHasClaim = false;
+        bool organisationHasClaim = false;
 
-        if (scope == AuthorizationScope.Both)
+        // Platform claims.
+        if (isStaff)
         {
-            HttpContext? httpContext = _contextAccessor.HttpContext;
+            ApplicationUserRole? userRole = await _userRoleRepo.GetQueryable(x => x.UserId == userId
+                && x.OrganisationMembershipId == null && x.Active
+                && x.Role.Active && x.Role.RoleType.Active
+                && x.Role.RoleType.Code == AppConstants.RoleTypes.PlatformCode)
+                .Include(x => x.Role).ThenInclude(x => x.RoleClaims)
+                .SingleOrDefaultAsync(cancellationToken);
 
-            if (httpContext is null)
-            {
-                context.Fail();
-                return;
-            }
+            List<ApplicationUserClaim> userClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId
+                && x.OrganisationMembershipId == null && x.Active)
+                .ToListAsync(cancellationToken);
 
-            AuthorizationOperationScope? operation = await _authorizationScopeResolver.ResolveAsync(
-                    httpContext,
-                    cancellationToken);
+            bool userRoleHasClaim = userRole is not null
+                && userRole.Role.RoleClaims.Any(roleClaim => roleClaim.Active
+                    && roleClaim.ClaimValue != null
+                    && roleClaim.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
 
-            if (operation is null || operation.Scope is not
-                (AuthorizationScope.Platform or AuthorizationScope.Organisation))
-            {
-                _logger.LogWarning("Authorization denied. UserId: {UserId}, Endpoint: {Endpoint}, Reason: {Reason}",
-                    userId,
-                    routeClaim,
-                    "SharedOperationScopeUnresolved");
+            bool userClaimHasClaim = userClaims.Any(x => x.ClaimValue != null
+                && x.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
 
-                context.Fail();
-                return;
-            }
-
-            scope = operation.Scope;
-            requestedOrganisationId = operation.OrganisationId;
+            platformHasClaim = userRoleHasClaim || userClaimHasClaim;
         }
 
-        // Compare the requested Organisation with the selected Organisation.
-        bool sameOrganisation = scopeAttribute.Scope == AuthorizationScope.Organisation
-            || (scope == AuthorizationScope.Organisation && !string.IsNullOrWhiteSpace(requestedOrganisationId)
-            && string.Equals(requestedOrganisationId, organisationId, StringComparison.Ordinal));
+        // Organisation claims.
+        if (isCustomer && (scope == AuthorizationScope.Organisation || scope == AuthorizationScope.Both)
+            && Guid.TryParseExact(organisationId, "D", out Guid selectedOrganisationId))
+        {
+            organisationId = selectedOrganisationId.ToString("D");
+
+            ApplicationUserRole? userRole = await _userRoleRepo.GetQueryable(x => x.UserId == userId
+                && x.OrganisationMembershipId != null && x.Active
+                && x.OrganisationMembership!.OrganisationId == organisationId
+                && x.OrganisationMembership.Active
+                && x.OrganisationMembership.IsCurrent
+                && x.OrganisationMembership.Organisation.Active
+                && x.Role.Active && x.Role.RoleType.Active
+                && x.Role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if (userRole is not null)
+            {
+                organisationRoleId = userRole.RoleId;
+
+                List<ApplicationRoleClaim> roleClaims = await _roleClaimRepo.GetQueryable(x => x.RoleId == userRole.RoleId
+                    && x.Active)
+                    .ToListAsync(cancellationToken);
+
+                List<ApplicationUserClaim> userClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId
+                    && x.OrganisationMembershipId == userRole.OrganisationMembershipId && x.Active)
+                    .ToListAsync(cancellationToken);
+
+                bool organisationRoleHasClaim = roleClaims.Any(x => x.ClaimValue != null
+                    && x.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
+
+                bool organisationUserHasClaim = userClaims.Any(x => x.ClaimValue != null
+                    && x.ClaimValue.Trim().ToLowerInvariant() == routeClaim);
+
+                organisationHasClaim = organisationRoleHasClaim || organisationUserHasClaim;
+            }
+        }
+
+        // User, organisation role and organisation blacklists.
+        bool isBlacklisted = await _blacklistRepo.GetQueryable(x => x.Claim.Trim().ToLower() == routeClaim)
+            .AnyAsync(x => (x.UserId == userId && x.OrganisationId == null && x.RoleId == null)
+                || (organisationRoleId != null && x.OrganisationId == organisationId
+                    && ((x.UserId == userId && x.RoleId == null)
+                        || (x.UserId == null && x.RoleId == organisationRoleId)
+                        || (x.UserId == null && x.RoleId == null)
+                    )),
+                cancellationToken);
 
         bool hasClaim = scope switch
         {
-            AuthorizationScope.Platform =>
-                platformHasClaim,
-
-            AuthorizationScope.Organisation =>
-                organisationHasClaim && sameOrganisation,
-
+            AuthorizationScope.Platform => platformHasClaim,
+            AuthorizationScope.Organisation => platformHasClaim || organisationHasClaim,
+            AuthorizationScope.Both => platformHasClaim || organisationHasClaim,
             _ => false
         };
 
-        hasClaim = hasClaim && !isBlacklisted;
-
-        _logger.LogInformation("Authorization evaluated. UserId: {UserId}, Endpoint: {Endpoint}, HttpMethod: {HttpMethod}, Scope: {Scope}, SelectedOrganisationId: {SelectedOrganisationId}, TargetOrganisationId: {TargetOrganisationId}, PlatformRoleGrant: {PlatformRoleGrant}, PlatformUserGrant: {PlatformUserGrant}, OrganisationRoleGrant: {OrganisationRoleGrant}, OrganisationUserGrant: {OrganisationUserGrant}, Blacklisted: {Blacklisted}, Allowed: {Allowed}",
-            userId,
-            routeClaim,
-            _contextAccessor.HttpContext?.Request.Method,
-            scope,
-            organisationId,
-            requestedOrganisationId,
-            userRoleHasClaim,
-            userClaimHasClaim,
-            organisationRoleHasClaim,
-            organisationUserHasClaim,
-            isBlacklisted,
-            hasClaim);
-
-        if (hasClaim)
+        if (hasClaim && !isBlacklisted)
         {
             _logger.LogInformation("Authorization succeeded for user {UserId}. Required claim: {RouteClaim}",
-                userId,
-                routeClaim);
+                userId, routeClaim);
 
             context.Succeed(requirement);
             return;
         }
 
         _logger.LogWarning("Authorization denied for user {UserId}. Required claim: {RouteClaim}",
-            userId,
-            routeClaim);
+            userId, routeClaim);
 
         context.Fail();
     }
