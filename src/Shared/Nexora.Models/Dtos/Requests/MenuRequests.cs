@@ -78,16 +78,3 @@ public class MenuIdRequest
     /// <summary>Gets or sets the identifier of the menu.</summary>
     public string MenuId { get; set; } = string.Empty;
 }
-
-/// <summary>Specifies the claim values used to select visible menu names.</summary>
-public class MenuItemsRequest
-{
-    private List<string> _claims = [];
-
-    /// <summary>Gets or sets the claim values, with surrounding whitespace removed.</summary>
-    public List<string> Claims
-    {
-        get => _claims;
-        set => _claims = value is null ? [] : value.Select(x => x?.Trim()!).ToList();
-    }
-}

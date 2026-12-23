@@ -1,7 +1,9 @@
+using Microsoft.AspNetCore.Mvc;
 using Nexora.Models.Constants;
 using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Entities.Identity;
 using Nexora.Models.Interfaces;
+using Nexora.Models.ModelBinding;
 using Nexora.Models.Pagination;
 
 namespace Nexora.Models.Dtos.Requests;
@@ -43,8 +45,9 @@ public sealed class ToggleRolesRequest
     public List<string> RoleIds { get; set; } = [];
 }
 
-public sealed class RoleIdRequest : ISharedAuthorizationRequest
+public sealed class RoleIdRequest
 {
+    [ModelBinder(BinderType = typeof(SingleQueryValueBinder))]
     public string RoleId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
 }
@@ -82,21 +85,21 @@ public sealed class GetRolesCursorRequest
     public long? RoleTypeId { get; set; }
 }
 
-public sealed class AddUserToRoleRequest : ISharedAuthorizationRequest
+public sealed class AddUserToRoleRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string RoleId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
 }
 
-public sealed class AddUsersToRoleRequest : ISharedAuthorizationRequest
+public sealed class AddUsersToRoleRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public List<string> UserIds { get; set; } = [];
     public string? OrganisationId { get; set; }
 }
 
-public sealed class RemoveUserFromRoleRequest : ISharedAuthorizationRequest
+public sealed class RemoveUserFromRoleRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string RoleId { get; set; } = string.Empty;
@@ -104,7 +107,7 @@ public sealed class RemoveUserFromRoleRequest : ISharedAuthorizationRequest
     public string? OrganisationId { get; set; }
 }
 
-public sealed class RemoveUsersFromRoleRequest : ISharedAuthorizationRequest
+public sealed class RemoveUsersFromRoleRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public string NewRoleId { get; set; } = string.Empty;
@@ -112,26 +115,20 @@ public sealed class RemoveUsersFromRoleRequest : ISharedAuthorizationRequest
     public string? OrganisationId { get; set; }
 }
 
-public sealed class GetUserClaimsRequest : ISharedAuthorizationRequest
+public sealed class GetUserClaimsRequest
 {
+    [ModelBinder(BinderType = typeof(SingleQueryValueBinder))]
     public string UserId { get; set; } = string.Empty;
     public long RoleTypeId { get; set; }
     public string? OrganisationId { get; set; }
 }
 
-public sealed class UpdateRoleClaimsRequest : ISharedAuthorizationRequest
+public sealed class UpdateRoleClaimsRequest
 {
     public string RoleId { get; set; } = string.Empty;
     public long RoleTypeId { get; set; }
     public string? OrganisationId { get; set; }
     public List<MenuClaimsRequest> Menus { get; set; } = [];
-}
-
-public class EditClaimsRequest : ISharedAuthorizationRequest
-{
-    public string UserId { get; set; } = string.Empty;
-    public string? OrganisationId { get; set; }
-    public IEnumerable<MenuClaimRequest> Menus { get; set; } = [];
 }
 
 public class MenuClaimRequest
@@ -141,7 +138,7 @@ public class MenuClaimRequest
     public IList<string> Claims { get; set; } = [];
 }
 
-public class UpdateClaimsRequest : ISharedAuthorizationRequest
+public class UpdateClaimsRequest
 {
     public string UserId { get; set; } = string.Empty;
     public string? OrganisationId { get; set; }
@@ -182,4 +179,11 @@ public sealed class UserMenuClaim
 {
     public string Claim { get; set; } = string.Empty;
     public bool? BlackListed { get; set; }
+}
+
+public sealed class OrganisationClaimsBlacklistRequest
+{
+    public string OrganisationId { get; set; } = string.Empty;
+    public string? RoleId { get; set; }
+    public List<string> Claims { get; set; } = [];
 }
