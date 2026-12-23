@@ -10,6 +10,7 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     void DiscardChanges();
     bool UsesSqlServer { get; }
     Task AcquireRoleWriteLockAsync(string roleId, CancellationToken cancellationToken);
+    Task AcquireRefreshTokenWriteLockAsync(string userId, CancellationToken cancellationToken);
     bool HasActiveTransaction { get; }
     bool HasSerializableTransaction { get; }
     Task<TResult> ExecuteWithStrategyAsync<TResult>(Func<Task<TResult>> action);
