@@ -67,7 +67,7 @@ public sealed class ClaimsController : BaseController
     [Authorize(Policy = "Authorization")]
     [HttpPut("replace-user-claims", Name = "replace-user-claims")]
     [ApiDocumentation(ClaimsDocumentationKeys.ReplaceUserClaims)]
-    public async Task<IActionResult> ReplaceUserClaims([FromBody] EditClaimsRequest request)
+    public async Task<IActionResult> ReplaceUserClaims([FromBody] UpdateClaimsRequest request)
     {
         Result<bool> result = await _roleClaimService.UpdateUserClaims(request);
         return result.ToActionResult(HttpContext);
@@ -110,6 +110,26 @@ public sealed class ClaimsController : BaseController
     public async Task<IActionResult> GetRouteNames()
     {
         Result<List<RouteNameResponse>> result = await _roleClaimService.GetRouteNames();
+        return result.ToActionResult(HttpContext);
+    }
+
+    [AuthorizationScope(AuthorizationScope.Both)]
+    [Authorize(Policy = "Authorization")]
+    [HttpPost("blacklist-organisation-claims", Name = "blacklist-organisation-claims")]
+    [ApiDocumentation(ClaimsDocumentationKeys.BlacklistOrganisationClaims)]
+    public async Task<IActionResult> BlacklistOrganisationClaims([FromBody] OrganisationClaimsBlacklistRequest request)
+    {
+        Result<bool> result = await _roleClaimService.BlacklistOrganisationClaims(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [AuthorizationScope(AuthorizationScope.Both)]
+    [Authorize(Policy = "Authorization")]
+    [HttpDelete("remove-organisation-claims-blacklist", Name = "remove-organisation-claims-blacklist")]
+    [ApiDocumentation(ClaimsDocumentationKeys.RemoveOrganisationClaimsBlacklist)]
+    public async Task<IActionResult> RemoveOrganisationClaimsBlacklist([FromBody] OrganisationClaimsBlacklistRequest request)
+    {
+        Result<bool> result = await _roleClaimService.RemoveOrganisationClaimsBlacklist(request);
         return result.ToActionResult(HttpContext);
     }
 }

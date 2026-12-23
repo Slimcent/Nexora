@@ -2,6 +2,7 @@ using System.Data.Common;
 using AutoMapper;
 using FluentValidation;
 using FluentValidation.Results;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -128,7 +129,7 @@ public class RoleClaimServiceTests
     [Theory]
     [InlineData("REPORT AUTHOR", "different", "PLATFORM", ResultStatus.Conflict)]
     [InlineData("Different", "report_author", "PLATFORM", ResultStatus.Conflict)]
-    [InlineData(" superadmin ", "new_code", "PLATFORM", ResultStatus.Forbidden)]
+    [InlineData(" super-admin ", "new_code", "PLATFORM", ResultStatus.Forbidden)]
     [InlineData("Different", "super_admin", "PLATFORM", ResultStatus.Forbidden)]
     [InlineData(" customer ", "new_code", "PLATFORM", ResultStatus.Forbidden)]
     [InlineData("Different", "customer", "PLATFORM", ResultStatus.Forbidden)]
@@ -525,7 +526,7 @@ public class RoleClaimServiceTests
             }
             else
             {
-                context.Add(new OrganisationMembership { RoleId = role.Id, UserId = user.Id, Organisation = new Organisation { Name = "Test" } });
+                context.UserRoles.Add(new ApplicationUserRole { RoleId = role.Id, UserId = user.Id, OrganisationMembership = new OrganisationMembership { UserId = user.Id, Organisation = new Organisation { Name = "Test" } } });
             }
         }
 
@@ -876,7 +877,7 @@ public class RoleClaimServiceTests
             }
             else
             {
-                context.Add(new OrganisationMembership { RoleId = role.Id, UserId = user.Id, Organisation = new Organisation { Name = "Test" } });
+                context.UserRoles.Add(new ApplicationUserRole { RoleId = role.Id, UserId = user.Id, OrganisationMembership = new OrganisationMembership { UserId = user.Id, Organisation = new Organisation { Name = "Test" } } });
             }
         }
         else if (restriction == "inactive-type")
@@ -1019,13 +1020,11 @@ public class RoleClaimServiceTests
     [InlineData("role missing", ResultStatus.NotFound)]
     [InlineData("inactive role", ResultStatus.Conflict)]
     [InlineData("inactive type", ResultStatus.Conflict)]
-    [InlineData("identity failure", ResultStatus.ValidationError)]
-    public async Task AddUserToRoleIsIdempotentAndReportsIdentityFailures(string scenario, ResultStatus expected)
+    [InlineData("persistence failure", ResultStatus.Conflict)]
+    public async Task AddUserToRoleIsIdempotentAndReportsPersistenceFailures(string scenario, ResultStatus expected)
     {
         using SqliteTestDatabase database = new();
-        RejectAssignmentUpdate rejection = new();
-        await using ServiceProvider provider = CreateProvider(database, services =>
-            services.AddSingleton<IUserValidator<ApplicationUser>>(rejection));
+        await using ServiceProvider provider = CreateProvider(database);
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
         NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
         UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
@@ -1049,7 +1048,10 @@ public class RoleClaimServiceTests
             UserId = scenario == "user missing" ? Guid.NewGuid().ToString() : target.Id,
             RoleId = scenario == "role missing" ? Guid.NewGuid().ToString() : role.Id
         };
-        rejection.Enabled = scenario == "identity failure";
+        if (scenario == "persistence failure")
+        {
+            await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectAssignment BEFORE INSERT ON AspNetUserRoles BEGIN SELECT RAISE(ABORT, 'Test assignment rejected'); END;");
+        }
 
         Result<bool> result = await service.AddUserToRole(request);
         Assert.Equal(expected, result.Status);
@@ -1057,7 +1059,6 @@ public class RoleClaimServiceTests
         if (expected == ResultStatus.Success)
         {
             Assert.True(result.Value);
-            rejection.Enabled = true;
             role.Active = false;
             await context.SaveChangesAsync();
             Assert.True((await service.AddUserToRole(request)).Value);
@@ -1128,7 +1129,7 @@ public class RoleClaimServiceTests
         ApplicationUser first = await CreateUserAsync(context, users, "assign-first", SeedingConstants.UserTypes.StaffCode);
         ApplicationUser second = await CreateUserAsync(context, users, "assign-second", SeedingConstants.UserTypes.StaffCode);
         ApplicationRole role = await context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
-        Assert.True((await users.AddToRoleAsync(existing, role.Name!)).Succeeded);
+        await AddPlatformAssignment(context, existing, role.Id);
         if (scenario == "inactive role")
         {
             role.Active = false;
@@ -1165,15 +1166,15 @@ public class RoleClaimServiceTests
                 Assert.Equal([existing.Id], result.Value.AlreadyAssignedUserIds);
                 Assert.Equal([first.Id.ToUpperInvariant(), missingId], result.Value.Skipped.Select(x => x.UserId));
 
-                Assert.Equal(3, observer.Queries.Count(x => !x.Contains("AuditOutcomes", StringComparison.Ordinal)));
-                Assert.Single(observer.Queries, x => x.Contains("AspNetUsers", StringComparison.Ordinal));
+                Assert.Equal(4, observer.Queries.Count(x => !x.Contains("AuditOutcomes", StringComparison.Ordinal)));
+                Assert.Equal(2, observer.Queries.Count(x => x.Contains("AspNetUsers", StringComparison.Ordinal)));
                 Assert.Single(observer.Queries, x => x.Contains("AspNetUserRoles", StringComparison.Ordinal));
                 observer.Queries.Clear();
 
                 Result<AddUsersToRoleResponse> repeated = await service.AddUsersToRole(request);
                 Assert.Empty(repeated.Value!.AddedUserIds);
                 Assert.Equal([existing.Id, first.Id, second.Id], repeated.Value.AlreadyAssignedUserIds);
-                Assert.Equal(3, observer.Queries.Count);
+                Assert.Equal(4, observer.Queries.Count);
                 if (scenario == "success")
                 {
                     await transaction.CommitAsync();
@@ -1196,9 +1197,8 @@ public class RoleClaimServiceTests
     [InlineData("identical", ResultStatus.Success)]
     [InlineData("identical absent", ResultStatus.Conflict)]
     [InlineData("already replaced", ResultStatus.Success)]
-    [InlineData("both assigned", ResultStatus.Success)]
-    [InlineData("both assigned inactive type", ResultStatus.Success)]
-    [InlineData("both assigned inactive destination", ResultStatus.Conflict)]
+    [InlineData("already replaced inactive type", ResultStatus.Success)]
+    [InlineData("already replaced inactive destination", ResultStatus.Success)]
     [InlineData("neither assigned", ResultStatus.Conflict)]
     [InlineData("missing user", ResultStatus.NotFound)]
     [InlineData("missing previous", ResultStatus.NotFound)]
@@ -1218,23 +1218,23 @@ public class RoleClaimServiceTests
         ApplicationRole oldRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
         RoleResponse created = (await service.CreateRole(NewRole(database, "Replacement", "REPLACEMENT"))).Value!;
         ApplicationRole newRole = await context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Id == created.Id);
-        bool assignedOld = scenario is not ("already replaced" or "neither assigned" or "identical absent");
-        bool assignedNew = scenario is "already replaced" or "both assigned" or "both assigned inactive destination" or "both assigned inactive type";
+        bool assignedNew = scenario.StartsWith("already replaced", StringComparison.Ordinal);
+        bool assignedOld = !assignedNew && scenario is not ("neither assigned" or "identical absent");
         if (assignedOld)
         {
-            Assert.True((await users.AddToRoleAsync(user, oldRole.Name!)).Succeeded);
+            await AddPlatformAssignment(context, user, oldRole.Id);
         }
 
         if (assignedNew)
         {
-            Assert.True((await users.AddToRoleAsync(user, newRole.Name!)).Succeeded);
+            await AddPlatformAssignment(context, user, newRole.Id);
         }
 
-        if (scenario is "inactive role" or "both assigned inactive destination")
+        if (scenario is "inactive role" or "already replaced inactive destination")
         {
             newRole.Active = false;
         }
-        else if (scenario is "inactive type" or "both assigned inactive type")
+        else if (scenario is "inactive type" or "already replaced inactive type")
         {
             newRole.RoleType.Active = false;
         }
@@ -1274,10 +1274,9 @@ public class RoleClaimServiceTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task RemoveUserFromRoleRemovesBeforeAddingAndRollsBackOnFailure(bool failRemoval, bool commit)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoveUserFromRoleUpdatesOneAssignmentAndRollsBackOnFailure(bool commit)
     {
         using SqliteTestDatabase database = new();
         RemoveUserFromRoleRequest request;
@@ -1290,16 +1289,19 @@ public class RoleClaimServiceTests
             ApplicationRole oldRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
             IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
             RoleResponse replacement = (await service.CreateRole(NewRole(database, "Replacement", "REPLACEMENT"))).Value!;
-            Assert.True((await users.AddToRoleAsync(user, oldRole.Name!)).Succeeded);
+            await AddPlatformAssignment(context, user, oldRole.Id);
             request = new RemoveUserFromRoleRequest { UserId = user.Id, RoleId = oldRole.Id, NewRoleId = replacement.Id };
+            if (!commit)
+            {
+                await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectReplacement BEFORE UPDATE OF RoleId ON AspNetUserRoles BEGIN SELECT RAISE(ABORT, 'Test replacement rejected'); END;");
+            }
         }
 
         RoleReplacementCommitObserver observer = new();
+        RoleReplacementSaveObserver saves = new();
         await using ServiceProvider provider = CreateProvider(database, services =>
         {
-            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(interceptors: [observer]));
-            services.AddScoped(x => new RoleReplacementValidator(x.GetRequiredService<NexoraDbContext>(), commit ? 0 : failRemoval ? 1 : 2));
-            services.AddScoped<IUserValidator<ApplicationUser>>(x => x.GetRequiredService<RoleReplacementValidator>());
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(interceptors: [observer, saves]));
         });
         await using AsyncServiceScope attempt = provider.CreateAsyncScope();
         IRoleClaimService roleClaims = attempt.ServiceProvider.GetRequiredService<IRoleClaimService>();
@@ -1307,16 +1309,11 @@ public class RoleClaimServiceTests
         Result<bool> result = await roleClaims.RemoveUserFromRole(request);
 
         Assert.Equal(commit ? ResultStatus.Success : ResultStatus.ValidationError, result.Status);
-        RoleReplacementValidator validator = attempt.ServiceProvider.GetRequiredService<RoleReplacementValidator>();
-        Assert.Equal(failRemoval ? 1 : 2, validator.Writes.Count);
-        Assert.Equal((EntityState.Deleted, request.RoleId), (validator.Writes[0].State, validator.Writes[0].RoleId));
-        if (!failRemoval)
-        {
-            Assert.Equal((EntityState.Added, request.NewRoleId, validator.Writes[0].TransactionId), validator.Writes[1]);
-        }
+        (EntityState state, int count, Guid transactionId) = Assert.Single(saves.Writes);
+        Assert.Equal((EntityState.Modified, 1), (state, count));
 
         Assert.Equal(commit ? 1 : 0, observer.Commits);
-        Assert.Equal(commit ? validator.Writes[0].TransactionId : null, observer.CommittedTransactionId);
+        Assert.Equal(commit ? transactionId : null, observer.CommittedTransactionId);
         await using NexoraDbContext reader = database.CreateContext();
         Assert.Equal(commit ? request.NewRoleId : request.RoleId,
             await reader.UserRoles.Where(x => x.UserId == request.UserId).Select(x => x.RoleId).SingleAsync());
@@ -1336,31 +1333,6 @@ public class RoleClaimServiceTests
     }
 
 
-    private sealed class RoleReplacementValidator : IUserValidator<ApplicationUser>
-    {
-        private readonly NexoraDbContext _context;
-        private readonly int _failedWrite;
-
-        public RoleReplacementValidator(NexoraDbContext context, int failedWrite)
-        {
-            _context = context;
-            _failedWrite = failedWrite;
-        }
-
-        public List<(EntityState State, string RoleId, Guid TransactionId)> Writes { get; } = [];
-
-        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user)
-        {
-            Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<ApplicationUserRole> assignment = _context.ChangeTracker.Entries<ApplicationUserRole>()
-                .Single(x => x.Entity.UserId == user.Id && x.State is EntityState.Added or EntityState.Deleted);
-            Writes.Add((assignment.State, assignment.Entity.RoleId, _context.Database.CurrentTransaction!.TransactionId));
-
-            return Task.FromResult(Writes.Count == _failedWrite
-                ? IdentityResult.Failed(new IdentityError { Code = "Rejected", Description = "Role update rejected." })
-                : IdentityResult.Success);
-        }
-    }
-
 
     [Theory]
     [InlineData("replace", ResultStatus.Success)]
@@ -1369,12 +1341,12 @@ public class RoleClaimServiceTests
     [InlineData("same role", ResultStatus.ValidationError)]
     [InlineData("inactive role", ResultStatus.Conflict)]
     [InlineData("inactive type", ResultStatus.Conflict)]
-    [InlineData("insert failure", ResultStatus.Conflict)]
-    public async Task RemoveUsersFromRoleBatchesReadsAndRollsBackFailedInserts(string scenario, ResultStatus expected)
+    [InlineData("update failure", ResultStatus.Conflict)]
+    public async Task RemoveUsersFromRoleBatchesReadsAndRollsBackFailedUpdates(string scenario, ResultStatus expected)
     {
         using SqliteTestDatabase database = new();
         AssignmentQueryObserver queries = new();
-        BulkReplacementSaveObserver saves = new();
+        RoleReplacementSaveObserver saves = new();
         await using ServiceProvider provider = CreateProvider(database, services =>
             services.AddScoped<NexoraDbContext>(_ => database.CreateContext(interceptors: [queries, saves])));
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
@@ -1388,9 +1360,8 @@ public class RoleClaimServiceTests
         ApplicationRole oldRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
         RoleResponse created = (await service.CreateRole(NewRole(database, "Replacement", "REPLACEMENT"))).Value!;
         ApplicationRole newRole = await context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Id == created.Id);
-        Assert.True((await users.AddToRoleAsync(first, oldRole.Name!)).Succeeded);
-        Assert.True((await users.AddToRoleAsync(second, oldRole.Name!)).Succeeded);
-        Assert.True((await users.AddToRoleAsync(second, newRole.Name!)).Succeeded);
+        await AddPlatformAssignment(context, first, oldRole.Id);
+        await AddPlatformAssignment(context, second, oldRole.Id);
         if (scenario == "inactive role")
         {
             newRole.Active = false;
@@ -1401,9 +1372,13 @@ public class RoleClaimServiceTests
         }
 
         await context.SaveChangesAsync();
-        if (scenario == "insert failure")
+        if (scenario == "update failure")
         {
-            await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectReplacement BEFORE INSERT ON AspNetUserRoles BEGIN SELECT RAISE(ABORT, 'Test replacement rejected'); END;");
+            await context.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER RejectReplacement BEFORE UPDATE OF RoleId ON AspNetUserRoles
+                WHEN OLD.UserId IN (SELECT Id FROM AspNetUsers WHERE UserName = 'replace-second')
+                BEGIN SELECT RAISE(ABORT, 'Test replacement rejected'); END;
+                """);
         }
 
         queries.Queries.Clear();
@@ -1421,7 +1396,7 @@ public class RoleClaimServiceTests
             UserIds = [first.Id, first.Id.ToUpperInvariant(), second.Id, unassigned.Id, missingUserId]
         };
 
-        if (scenario == "insert failure")
+        if (scenario == "update failure")
         {
             await Assert.ThrowsAsync<DbUpdateException>(() => service.RemoveUsersFromRole(request));
         }
@@ -1438,14 +1413,13 @@ public class RoleClaimServiceTests
             }
         }
 
-        if (scenario is "replace" or "insert failure")
+        if (scenario is "replace" or "update failure")
         {
             Assert.Equal(4, queries.Queries.Count(x => !x.Contains("AuditOutcomes", StringComparison.Ordinal)));
-            Assert.Single(queries.Queries, x => x.Contains("AspNetUsers", StringComparison.Ordinal));
-            Assert.Equal(2, queries.Queries.Count(x => x.Contains("AspNetUserRoles", StringComparison.Ordinal)));
-            Assert.Equal([EntityState.Deleted, EntityState.Added], saves.Writes.Select(x => x.State));
-            Assert.Equal([2, 1], saves.Writes.Select(x => x.Count));
-            Assert.Equal(saves.Writes[0].TransactionId, saves.Writes[1].TransactionId);
+            Assert.Equal(2, queries.Queries.Count(x => x.Contains("AspNetUsers", StringComparison.Ordinal)));
+            Assert.Single(queries.Queries, x => x.Contains("AspNetUserRoles", StringComparison.Ordinal));
+            (EntityState state, int count, _) = Assert.Single(saves.Writes);
+            Assert.Equal((EntityState.Modified, 2), (state, count));
         }
         else
         {
@@ -1456,17 +1430,17 @@ public class RoleClaimServiceTests
         await using NexoraDbContext reader = database.CreateContext();
         List<ApplicationUserRole> stored = await reader.UserRoles.Where(x => x.UserId == first.Id || x.UserId == second.Id).ToListAsync();
         Assert.Equal(scenario == "replace" ? 0 : 2, stored.Count(x => x.RoleId == oldRole.Id));
-        Assert.Equal(scenario == "replace" ? 2 : 1, stored.Count(x => x.RoleId == newRole.Id));
+        Assert.Equal(scenario == "replace" ? 2 : 0, stored.Count(x => x.RoleId == newRole.Id));
     }
 
-    private sealed class BulkReplacementSaveObserver : SaveChangesInterceptor
+    private sealed class RoleReplacementSaveObserver : SaveChangesInterceptor
     {
         public List<(EntityState State, int Count, Guid TransactionId)> Writes { get; } = [];
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             DbContext context = eventData.Context!;
-            EntityState[] states = context.ChangeTracker.Entries<ApplicationUserRole>().Where(x => x.State is EntityState.Added or EntityState.Deleted)
+            EntityState[] states = context.ChangeTracker.Entries<ApplicationUserRole>().Where(x => x.State == EntityState.Modified)
                 .Select(x => x.State).ToArray();
             if (states.Length > 0)
             {
@@ -1492,19 +1466,26 @@ public class RoleClaimServiceTests
         UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
 
-        ApplicationUser user = await CreateUserAsync(context, users, "role-reader", SeedingConstants.UserTypes.StaffCode);
-        RoleResponse inactive = (await service.CreateRole(NewRole(database, "Inactive role", "INACTIVE_ROLE"))).Value!;
-        RoleResponse active = (await service.CreateRole(NewRole(database, "Active role", "ACTIVE_ROLE"))).Value!;
+        bool scopedRoles = assignmentCount > 1;
+        string roleType = scopedRoles ? SeedingConstants.RoleTypes.OrganisationCode : SeedingConstants.RoleTypes.PlatformCode;
+        string userType = scopedRoles ? SeedingConstants.UserTypes.CustomerCode : SeedingConstants.UserTypes.StaffCode;
+        ApplicationUser user = await CreateUserAsync(context, users, "role-reader", userType);
+        RoleResponse inactive = (await service.CreateRole(NewRole(database, "Inactive role", "INACTIVE_ROLE", roleType))).Value!;
+        RoleResponse active = (await service.CreateRole(NewRole(database, "Active role", "ACTIVE_ROLE", roleType))).Value!;
         if (assignmentCount > 0)
         {
             ApplicationRole inactiveRole = await context.Roles.SingleAsync(x => x.Id == inactive.Id);
             inactiveRole.Active = false;
-            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = inactive.Id, Active = false });
+            OrganisationMembership? membership = scopedRoles
+                ? new OrganisationMembership { User = user, Organisation = new Organisation { Name = "First scope" } }
+                : null;
+            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = inactive.Id, Active = false, OrganisationMembership = membership });
         }
 
         if (assignmentCount > 1)
         {
-            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = active.Id });
+            OrganisationMembership membership = new() { User = user, Organisation = new Organisation { Name = "Second scope" } };
+            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = active.Id, OrganisationMembership = membership });
         }
 
         await context.SaveChangesAsync();
@@ -1526,7 +1507,7 @@ public class RoleClaimServiceTests
         if (assignmentCount > 0)
         {
             RoleResponse inactiveResult = Assert.Single(multiple.Value, x => x.Id == inactive.Id);
-            Assert.Equal(SeedingConstants.RoleTypes.PlatformCode, inactiveResult.RoleTypeCode);
+            Assert.Equal(roleType, inactiveResult.RoleTypeCode);
             Assert.False(inactiveResult.Active);
         }
 
@@ -1557,12 +1538,13 @@ public class RoleClaimServiceTests
         IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
 
         ApplicationUser user = await CreateUserAsync(context, users, "role-filter", SeedingConstants.UserTypes.StaffCode);
+        ApplicationUser secondUser = await CreateUserAsync(context, users, "role-filter-inactive", SeedingConstants.UserTypes.StaffCode);
         RoleResponse alpha = (await service.CreateRole(NewRole(database, "Test Alpha", "Z_ALPHA"))).Value!;
         RoleResponse beta = (await service.CreateRole(NewRole(database, "Test Beta", "A_BETA"))).Value!;
         ApplicationRole inactive = await context.Roles.SingleAsync(x => x.Id == beta.Id);
         inactive.Active = false;
         context.UserRoles.AddRange(new ApplicationUserRole { RoleId = alpha.Id, UserId = user.Id },
-            new ApplicationUserRole { RoleId = beta.Id, UserId = user.Id, Active = false });
+            new ApplicationUserRole { RoleId = beta.Id, UserId = secondUser.Id, Active = false });
         context.RoleClaims.AddRange(
             new ApplicationRoleClaim { RoleId = alpha.Id, ClaimType = "test", ClaimValue = "read", Active = true },
             new ApplicationRoleClaim { RoleId = alpha.Id, ClaimType = "test", ClaimValue = "edit", Active = false });
@@ -1727,9 +1709,9 @@ public class RoleClaimServiceTests
         Assert.Equal(ResultStatus.NotFound, (await service.AddUserToRole(single)).Status);
         single.OrganisationId = organisation.Id;
         Assert.True((await service.AddUserToRole(single)).Value);
-        Assert.Equal(0, transactions.SerializableScopes);
+        Assert.Equal(1, transactions.SerializableScopes);
         Assert.True((await service.AddUserToRole(single)).Value);
-        Assert.Equal(0, transactions.SerializableScopes);
+        Assert.Equal(1, transactions.SerializableScopes);
         string membershipId = await context.OrganisationMemberships.Where(x => x.OrganisationId == organisation.Id && x.UserId == first.Id).Select(x => x.Id).SingleAsync();
         Assert.True((await service.AddUserToRole(new AddUserToRoleRequest { UserId = first.Id, RoleId = memberId, OrganisationId = other.Id })).Value);
         Assert.Equal(ResultStatus.ValidationError, (await service.AddUserToRole(new AddUserToRoleRequest { UserId = first.Id, RoleId = supportId, OrganisationId = other.Id })).Status);
@@ -1752,7 +1734,7 @@ public class RoleClaimServiceTests
         Assert.Null(context.Database.CurrentTransaction);
         Assert.Empty(context.ChangeTracker.Entries());
         Assert.Equal(0, await context.SaveChangesAsync());
-        Assert.Equal(memberId, await context.OrganisationMemberships.Where(x => x.Id == membershipId).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(memberId, await context.UserRoles.Where(x => x.OrganisationMembershipId == membershipId).Select(x => x.RoleId).SingleAsync());
         Assert.False(await context.OrganisationMemberships.AnyAsync(x => x.OrganisationId == organisation.Id && x.UserId == third.Id));
         await context.Database.ExecuteSqlRawAsync("DROP TRIGGER RejectMembershipInsert;");
 
@@ -1764,16 +1746,15 @@ public class RoleClaimServiceTests
         });
         Assert.Equal([first.Id, third.Id], assigned.Value!.AddedUserIds);
         Assert.Equal(2, assigned.Value.Skipped.Count);
-        Assert.Equal(5, observer.Queries.Count(x => !x.Contains("AuditOutcomes", StringComparison.Ordinal)));
-        Assert.False(await context.UserRoles.AnyAsync(x => x.UserId == first.Id || x.UserId == second.Id || x.UserId == third.Id));
+        Assert.Equal(8, observer.Queries.Count(x => !x.Contains("AuditOutcomes", StringComparison.Ordinal)));
+        Assert.False(await context.UserRoles.AnyAsync(x => x.OrganisationMembershipId == null && (x.UserId == first.Id || x.UserId == second.Id || x.UserId == third.Id)));
 
         await using NexoraDbContext reader = database.CreateContext();
-        OrganisationMembership firstMembership = await reader.OrganisationMemberships.SingleAsync(x => x.Id == membershipId);
-        Assert.Equal(adminId, firstMembership.RoleId);
-        Assert.Equal(memberId, await reader.OrganisationMemberships.Where(x => x.OrganisationId == other.Id && x.UserId == first.Id).Select(x => x.RoleId).SingleAsync());
-        Assert.Equal(ownerId, await reader.OrganisationMemberships.Where(x => x.OrganisationId == organisation.Id && x.UserId == second.Id).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(adminId, await reader.UserRoles.Where(x => x.OrganisationMembershipId == membershipId).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(memberId, await reader.UserRoles.Where(x => x.OrganisationMembership!.OrganisationId == other.Id && x.UserId == first.Id).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(ownerId, await reader.UserRoles.Where(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.UserId == second.Id).Select(x => x.RoleId).SingleAsync());
         Assert.Equal(3, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.Active));
-        await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectMembershipUpdate BEFORE UPDATE OF RoleId ON OrganisationMemberships BEGIN SELECT RAISE(ABORT, 'Test membership update rejected'); END;");
+        await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectMembershipUpdate BEFORE UPDATE OF RoleId ON AspNetUserRoles BEGIN SELECT RAISE(ABORT, 'Test membership update rejected'); END;");
         bulk.RoleId = adminId;
         bulk.UserIds = [first.Id, third.Id];
         await Assert.ThrowsAsync<DbUpdateException>(() => service.RemoveUsersFromRole(bulk));
@@ -1788,7 +1769,7 @@ public class RoleClaimServiceTests
         Assert.Null(context.Database.CurrentTransaction);
         Assert.Empty(context.ChangeTracker.Entries());
         Assert.Equal(0, await context.SaveChangesAsync());
-        Assert.Equal(2, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == adminId));
+        Assert.Equal(2, await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == adminId));
     }
 
     [Theory]
@@ -1813,11 +1794,12 @@ public class RoleClaimServiceTests
         for (int index = 0; index < activeOwners + inactiveOwners; index++)
         {
             ApplicationUser user = new() { UserTypeId = customerTypeId };
-            memberships.Add(new OrganisationMembership { Organisation = organisation, User = user, RoleId = ownerId, Active = index < activeOwners });
+            OrganisationMembership membership = new() { Organisation = organisation, User = user, Active = index < activeOwners };
+            memberships.Add(membership);
+            context.UserRoles.Add(new ApplicationUserRole { User = user, RoleId = ownerId, OrganisationMembership = membership });
         }
 
-        context.OrganisationMemberships.AddRange(memberships);
-        context.OrganisationMemberships.Add(new OrganisationMembership { Organisation = other, User = memberships[0].User, RoleId = ownerId });
+        context.UserRoles.Add(new ApplicationUserRole { User = memberships[0].User, RoleId = ownerId, OrganisationMembership = new OrganisationMembership { Organisation = other, User = memberships[0].User } });
         await context.SaveChangesAsync();
 
         Result<AddUsersToRoleResponse> result = await service.AddUsersToRole(new AddUsersToRoleRequest
@@ -1829,9 +1811,9 @@ public class RoleClaimServiceTests
         Assert.Null(context.Database.CurrentTransaction);
         await using NexoraDbContext reader = database.CreateContext();
         Assert.Equal(succeeds ? activeOwners - replacements : activeOwners,
-            await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == ownerId && x.Active));
-        Assert.Equal(inactiveOwners, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == ownerId && !x.Active));
-        Assert.True(await reader.OrganisationMemberships.AnyAsync(x => x.OrganisationId == other.Id && x.RoleId == ownerId && x.Active));
+            await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == ownerId && x.OrganisationMembership.Active));
+        Assert.Equal(inactiveOwners, await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == ownerId && !x.OrganisationMembership.Active));
+        Assert.True(await reader.UserRoles.AnyAsync(x => x.OrganisationMembership!.OrganisationId == other.Id && x.RoleId == ownerId && x.OrganisationMembership.Active));
         if (succeeds)
         {
             Assert.Equal(memberships.Take(replacements).Select(x => x.UserId), result.Value!.AddedUserIds);
@@ -1903,14 +1885,11 @@ public class RoleClaimServiceTests
         Menu shared = new() { Name = "Shared", OrderId = 2 };
         Menu earlier = new() { Name = "Earlier", OrderId = 1 };
         Menu disabled = new() { Name = "Disabled", Active = false };
-        Permission read = new() { ClaimValue = "read", Name = "Read", RoleTypeId = owner.RoleTypeId };
-        Permission edit = new() { ClaimValue = "edit", Name = "Edit", RoleTypeId = owner.RoleTypeId };
-        Permission inactive = new() { ClaimValue = "inactive", Name = "Inactive", RoleTypeId = owner.RoleTypeId, Active = false };
         Organisation first = new() { Name = "First" };
         Organisation second = new() { Name = "Second" };
         Organisation disabledOrganisation = new() { Name = "Disabled", Active = false };
 
-        context.AddRange(
+        context.AddRange(first, second, disabledOrganisation,
             new MenuClaim { Menu = shared, RoleTypeId = platform.RoleTypeId, ClaimValue = "read" },
             new MenuClaim { Menu = shared, RoleTypeId = owner.RoleTypeId, ClaimValue = "read" },
             new MenuClaim { Menu = shared, RoleTypeId = owner.RoleTypeId, ClaimValue = "edit" },
@@ -1920,17 +1899,16 @@ public class RoleClaimServiceTests
             new MenuClaim { Menu = earlier, RoleTypeId = platform.RoleTypeId, ClaimValue = "scoped" },
             new MenuClaim { Menu = shared, RoleTypeId = platform.RoleTypeId, ClaimValue = "disabled", Active = false },
             new MenuClaim { Menu = disabled, RoleTypeId = platform.RoleTypeId, ClaimValue = "read" },
-            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = read },
-            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = inactive },
-            new OrganisationRoleClaim { Organisation = second, RoleId = owner.Id, Permission = edit },
-            new OrganisationRoleClaim { Organisation = disabledOrganisation, RoleId = owner.Id, Permission = read });
+            new UserClaimBlacklist { Organisation = first, Role = owner, Claim = "edit" },
+            new UserClaimBlacklist { Organisation = second, Role = owner, Claim = "read" });
         context.RoleClaims.AddRange(
-            new ApplicationRoleClaim { RoleId = platform.Id, Menu = earlier, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "scoped", Active = true },
             new ApplicationRoleClaim { RoleId = platform.Id, Menu = earlier, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "scoped", Active = true },
             new ApplicationRoleClaim { RoleId = platform.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "read", Active = true },
             new ApplicationRoleClaim { RoleId = platform.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "disabled", Active = true },
             new ApplicationRoleClaim { RoleId = platform.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "without-menu", Active = true },
-            new ApplicationRoleClaim { RoleId = owner.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "edit", Active = true });
+            new ApplicationRoleClaim { RoleId = owner.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "edit", Active = true },
+            new ApplicationRoleClaim { RoleId = owner.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "read", Active = true },
+            new ApplicationRoleClaim { RoleId = owner.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "inactive", Active = false });
         await context.SaveChangesAsync();
 
         observer.Queries.Clear();
@@ -1938,12 +1916,12 @@ public class RoleClaimServiceTests
         Assert.Collection(platformClaims.Value!,
             menu => { Assert.Equal(earlier.Id, menu.MenuId); Assert.Equal(["scoped"], menu.Claims); },
             menu => { Assert.Equal(shared.Id, menu.MenuId); Assert.Equal(["read"], menu.Claims); });
-        Assert.Equal(2, observer.Queries.Count);
+        Assert.Equal(4, observer.Queries.Count);
         Assert.All(observer.Queries, sql => Assert.DoesNotContain("Permissions", sql, StringComparison.OrdinalIgnoreCase));
         Assert.Equal(["read"], Assert.Single((await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id, OrganisationId = first.Id })).Value!).Claims);
         Assert.Equal(["edit"], Assert.Single((await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id, OrganisationId = second.Id })).Value!).Claims);
         Assert.Empty((await service.GetRoleClaims(new RoleIdRequest { RoleId = member.Id, OrganisationId = first.Id })).Value!);
-        Assert.Equal(ResultStatus.ValidationError, (await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id })).Status);
+        Assert.Equal(["edit", "read"], Assert.Single((await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id })).Value!).Claims);
         Assert.Equal(ResultStatus.ValidationError, (await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id, OrganisationId = "invalid" })).Status);
         Assert.Equal(ResultStatus.NotFound, (await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id, OrganisationId = Guid.NewGuid().ToString() })).Status);
         Assert.Equal(ResultStatus.NotFound, (await service.GetRoleClaims(new RoleIdRequest { RoleId = owner.Id, OrganisationId = disabledOrganisation.Id })).Status);
@@ -1955,7 +1933,7 @@ public class RoleClaimServiceTests
     }
 
     [Fact]
-    public async Task GetUserClaimsReturnsOnlyDistinctActivePlatformPermissionClaims()
+    public async Task GetUserClaimsReturnsActivePlatformClaimValuesRegardlessOfType()
     {
         using SqliteTestDatabase database = new();
         await using ServiceProvider provider = CreateProvider(database);
@@ -1979,7 +1957,7 @@ public class RoleClaimServiceTests
         Result<List<string>> result = await scope.ServiceProvider.GetRequiredService<IRoleClaimService>()
             .GetUserClaims(new GetUserClaimsRequest { UserId = user.Id.ToUpperInvariant(), RoleTypeId = platform.RoleTypeId });
         Assert.Equal(ResultStatus.Success, result.Status);
-        Assert.Equal("read", Assert.Single(result.Value!), ignoreCase: true);
+        Assert.Equal(new[] { "READ", "read", "wrong-type" }, result.Value!.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -1992,24 +1970,20 @@ public class RoleClaimServiceTests
         UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         ApplicationUser user = await CreateUserAsync(context, users, "member-claims", SeedingConstants.UserTypes.CustomerCode);
         ApplicationRole owner = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
-        long platformId = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Organisation first = new() { Name = "First" };
         Organisation second = new() { Name = "Second" };
-        OrganisationMembership firstMembership = new() { Organisation = first, UserId = user.Id, RoleId = owner.Id };
-        OrganisationMembership previousMembership = new() { Organisation = first, UserId = user.Id, RoleId = owner.Id, Active = false };
-        OrganisationMembership secondMembership = new() { Organisation = second, UserId = user.Id, RoleId = owner.Id };
-        Permission read = new() { ClaimValue = "read", Name = "Read", RoleTypeId = owner.RoleTypeId };
-        Permission write = new() { ClaimValue = "write", Name = "Write", RoleTypeId = owner.RoleTypeId };
-        Permission inactive = new() { ClaimValue = "inactive", Name = "Inactive", RoleTypeId = owner.RoleTypeId, Active = false };
-        Permission wrongType = new() { ClaimValue = "platform", Name = "Platform", RoleTypeId = platformId };
+        OrganisationMembership firstMembership = new() { Organisation = first, UserId = user.Id };
+        OrganisationMembership previousMembership = new() { Organisation = first, UserId = user.Id, Active = false };
+        OrganisationMembership secondMembership = new() { Organisation = second, UserId = user.Id };
+        string claimType = SeedingConstants.Administration.ClaimType;
         context.AddRange(
-            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = read },
-            new OrganisationUserClaim { OrganisationMembership = secondMembership, Permission = write },
-            new OrganisationUserClaim { OrganisationMembership = previousMembership, Permission = write },
-            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = write, Active = false },
-            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = inactive },
-            new OrganisationUserClaim { OrganisationMembership = firstMembership, Permission = wrongType },
-            new OrganisationRoleClaim { Organisation = first, RoleId = owner.Id, Permission = write },
+            new ApplicationUserRole { UserId = user.Id, Role = owner, OrganisationMembership = firstMembership },
+            new ApplicationUserRole { UserId = user.Id, Role = owner, OrganisationMembership = secondMembership },
+            new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = firstMembership, ClaimType = claimType, ClaimValue = "read" },
+            new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = secondMembership, ClaimType = claimType, ClaimValue = "write" },
+            new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = previousMembership, ClaimType = claimType, ClaimValue = "write" },
+            new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = firstMembership, ClaimType = claimType, ClaimValue = "inactive", Active = false },
+            new ApplicationRoleClaim { Role = owner, ClaimType = claimType, ClaimValue = "inherited", Active = true },
             new ApplicationUserClaim { UserId = user.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "identity" });
         await context.SaveChangesAsync();
 
@@ -2051,7 +2025,7 @@ public class RoleClaimServiceTests
         context.AddRange(organisation, unsupported);
         if (scenario == "inactive-membership")
         {
-            context.OrganisationMemberships.Add(new OrganisationMembership { Organisation = organisation, UserId = user.Id, RoleId = owner.Id, Active = false });
+            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, Role = owner, OrganisationMembership = new OrganisationMembership { Organisation = organisation, UserId = user.Id, Active = false } });
         }
 
         if (scenario == "inactive-user")
@@ -2095,10 +2069,7 @@ public class RoleClaimServiceTests
         context.AddRange(
             new MenuClaim { Menu = menu, RoleTypeId = platformId, ClaimValue = "read" },
             new MenuClaim { Menu = menu, RoleTypeId = organisationId, ClaimValue = "read" },
-            new MenuClaim { Menu = menu, RoleTypeId = platformId, ClaimValue = "disabled-link", Active = false },
-            new Permission { ClaimValue = "read", Name = "Read", RoleTypeId = organisationId },
-            new Permission { ClaimValue = "inactive", Name = "Inactive", RoleTypeId = organisationId, Active = false },
-            new Permission { ClaimValue = "platform", Name = "Platform", RoleTypeId = platformId });
+            new MenuClaim { Menu = menu, RoleTypeId = organisationId, ClaimValue = "inactive", Active = false });
         await context.SaveChangesAsync();
 
         IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
@@ -2130,35 +2101,21 @@ public class RoleClaimServiceTests
         ApplicationRole role = await setup.Roles.SingleAsync(x => x.Code == roleCode);
         Menu first = new() { Name = "First" };
         Menu second = new() { Name = "Second" };
-        Organisation organisation = new() { Name = "First organisation" };
-        Organisation other = new() { Name = "Second organisation" };
-        Permission read = new() { ClaimValue = "read", Name = "Read", RoleTypeId = role.RoleTypeId };
-        Permission write = new() { ClaimValue = "write", Name = "Write", RoleTypeId = role.RoleTypeId };
-        setup.AddRange(organisation, other, read, write);
         setup.MenuClaims.AddRange(
             new MenuClaim { Menu = first, RoleTypeId = role.RoleTypeId, ClaimValue = "read" },
             new MenuClaim { Menu = first, RoleTypeId = role.RoleTypeId, ClaimValue = "write" },
             new MenuClaim { Menu = second, RoleTypeId = role.RoleTypeId, ClaimValue = "write" });
         string claimType = SeedingConstants.Administration.ClaimType;
-        if (organisationRole)
-        {
-            setup.OrganisationRoleClaims.AddRange(
-                new OrganisationRoleClaim { Organisation = organisation, RoleId = role.Id, Permission = read, Active = false },
-                new OrganisationRoleClaim { Organisation = other, RoleId = role.Id, Permission = read, Active = false });
-        }
-        else
-        {
-            setup.RoleClaims.AddRange(
+        setup.RoleClaims.AddRange(
                 new ApplicationRoleClaim { Menu = first, RoleId = role.Id, ClaimType = claimType, ClaimValue = "read", Active = false },
                 new ApplicationRoleClaim { RoleId = role.Id, ClaimType = claimType, ClaimValue = "write", Active = true },
                 new ApplicationRoleClaim { RoleId = role.Id, ClaimType = claimType, ClaimValue = "omitted", Active = true });
-        }
 
         await setup.SaveChangesAsync();
         UpdateRoleClaimsRequest request = new()
         {
-            RoleId = role.Id, RoleTypeId = role.RoleTypeId, OrganisationId = organisationRole ? organisation.Id : null,
-            Menus = [new MenuClaimsRequest { MenuId = first.Id, Claims = ["read", "READ", "write"] },
+            RoleId = role.Id, RoleTypeId = role.RoleTypeId,
+            Menus = [new MenuClaimsRequest { MenuId = first.Id, Claims = ["read", "read", "write"] },
                 new MenuClaimsRequest { MenuId = first.Id, Claims = ["read"] },
                 new MenuClaimsRequest { MenuId = second.Id, Claims = ["write"] }]
         };
@@ -2177,35 +2134,24 @@ public class RoleClaimServiceTests
         }
 
         await using NexoraDbContext reader = database.CreateContext();
-        if (organisationRole)
-        {
-            List<OrganisationRoleClaim> grants = await reader.OrganisationRoleClaims.AsNoTracking().ToListAsync();
-            Assert.Equal(rejectCommit ? 2 : 3, grants.Count);
-            Assert.False(Assert.Single(grants, x => x.OrganisationId == other.Id).Active);
-            Assert.Equal(!rejectCommit, Assert.Single(grants, x => x.OrganisationId == organisation.Id && x.PermissionId == read.Id).Active);
-            Assert.Equal(!rejectCommit, grants.Any(x => x.OrganisationId == organisation.Id && x.PermissionId == write.Id));
-        }
-        else
-        {
-            List<ApplicationRoleClaim> claims = await reader.RoleClaims.AsNoTracking().Where(x => x.RoleId == role.Id).ToListAsync();
-            Assert.Equal(3, claims.Count);
-            Assert.Equal(!rejectCommit, Assert.Single(claims, x => x.ClaimValue == "read").Active);
-            Assert.Null(Assert.Single(claims, x => x.ClaimValue == "write").MenuId);
-            Assert.True(Assert.Single(claims, x => x.ClaimValue == "omitted").Active);
-        }
+        List<ApplicationRoleClaim> claims = await reader.RoleClaims.AsNoTracking().Where(x => x.RoleId == role.Id && (x.ClaimValue == "read" || x.ClaimValue == "write" || x.ClaimValue == "omitted")).ToListAsync();
+        Assert.Equal(3, claims.Count);
+        Assert.Equal(!rejectCommit, Assert.Single(claims, x => x.ClaimValue == "read").Active);
+        Assert.Null(Assert.Single(claims, x => x.ClaimValue == "write").MenuId);
+        Assert.True(Assert.Single(claims, x => x.ClaimValue == "omitted").Active);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ReplaceAndAddUserClaimsKeepRoleGrantsAndOtherScopesIntact(bool organisationScope)
+    public async Task ReplaceUserClaimsKeepsRoleGrantsAndOtherScopesIntact(bool organisationScope)
     {
         using SqliteTestDatabase database = new();
         await using ServiceProvider provider = CreateProvider(database);
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
         NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
         UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        ApplicationUser user = await CreateUserAsync(context, users, "claim-replacement", SeedingConstants.UserTypes.StaffCode);
+        ApplicationUser user = await CreateUserAsync(context, users, "claim-replacement", organisationScope ? SeedingConstants.UserTypes.CustomerCode : SeedingConstants.UserTypes.StaffCode);
         string roleCode = organisationScope ? SeedingConstants.Roles.OwnerCode : SeedingConstants.Roles.SupportCode;
         ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == roleCode);
         Organisation organisation = new() { Name = "Selected organisation" };
@@ -2213,24 +2159,21 @@ public class RoleClaimServiceTests
         Menu menu = new() { Name = "Claims" };
         string[] inherited = Enumerable.Range(1, 10).Select(x => $"claim-{x}").ToArray();
         string[] values = [.. inherited, "old", "extra", "added"];
-        Permission[] permissions = values.Select(x => new Permission { ClaimValue = x, Name = x, RoleTypeId = role.RoleTypeId }).ToArray();
         context.AddRange(organisation, other);
-        context.Permissions.AddRange(permissions);
         context.MenuClaims.AddRange(values.Select(x => new MenuClaim { Menu = menu, RoleTypeId = role.RoleTypeId, ClaimValue = x }));
         if (organisationScope)
         {
-            OrganisationMembership membership = new() { Organisation = organisation, UserId = user.Id, RoleId = role.Id };
-            context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = membership, Permission = permissions[10] });
-            context.OrganisationRoleClaims.AddRange(permissions.Take(10).Select(x =>
-                new OrganisationRoleClaim { Organisation = organisation, RoleId = role.Id, Permission = x }));
+            OrganisationMembership membership = new() { Organisation = organisation, UserId = user.Id };
+            context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, Role = role, OrganisationMembership = membership });
+            context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = membership, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "old" });
         }
         else
         {
             context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = role.Id });
-            context.RoleClaims.AddRange(inherited.Select(x => new ApplicationRoleClaim { RoleId = role.Id, Active = true,
-                ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = x }));
             context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "old" });
         }
+        context.RoleClaims.AddRange(inherited.Select(x => new ApplicationRoleClaim { RoleId = role.Id, Active = true,
+            ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = x }));
 
         string? organisationId = organisationScope ? organisation.Id : null;
         context.UserClaimBlacklist.AddRange(
@@ -2239,7 +2182,7 @@ public class RoleClaimServiceTests
         await context.SaveChangesAsync();
 
         IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
-        EditClaimsRequest replace = new()
+        UpdateClaimsRequest replace = new()
         {
             UserId = user.Id, OrganisationId = organisationId,
             Menus = [new MenuClaimRequest { MenuId = menu.Id, Claims = [.. inherited.Take(8), "extra"] }]
@@ -2248,7 +2191,8 @@ public class RoleClaimServiceTests
         Assert.True((await service.UpdateUserClaims(replace)).IsSuccess);
         List<UserClaimBlacklist> scoped = await context.UserClaimBlacklist.AsNoTracking().Where(x => x.OrganisationId == organisationId).ToListAsync();
         Assert.Equal(2, scoped.Count);
-        Assert.All(scoped, x => Assert.True(x.Active));
+        Assert.False(Assert.Single(scoped, x => x.Claim == inherited[8]).Active);
+        Assert.True(Assert.Single(scoped, x => x.Claim == inherited[9]).Active);
 
         GetUserClaimsRequest direct = new() { UserId = user.Id, RoleTypeId = role.RoleTypeId, OrganisationId = organisationId };
         Assert.Equal(["extra"], (await service.GetUserClaims(direct)).Value);
@@ -2259,7 +2203,7 @@ public class RoleClaimServiceTests
         Assert.True((await service.UpdateUserClaims(replace)).IsSuccess);
         Assert.Empty((await service.GetUserClaims(direct)).Value!);
         Assert.Equal(other.Id, (await context.UserClaimBlacklist.AsNoTracking().SingleAsync()).OrganisationId);
-        Assert.Equal(10, organisationScope ? await context.OrganisationRoleClaims.CountAsync() : await context.RoleClaims.CountAsync(x => x.RoleId == role.Id));
+        Assert.Equal(10, await context.RoleClaims.CountAsync(x => x.RoleId == role.Id && inherited.Contains(x.ClaimValue!)));
 
         UpdateClaimsRequest add = new() { UserId = user.Id, OrganisationId = organisationId,
             Menus = [new MenuClaimRequest { MenuId = menu.Id, Claims = ["extra"] }] };
@@ -2267,7 +2211,7 @@ public class RoleClaimServiceTests
         add.Menus = [new MenuClaimRequest { MenuId = menu.Id, Claims = ["added"] }];
         Assert.True((await service.UpdateUserClaims(add)).IsSuccess);
         Assert.True((await service.UpdateUserClaims(add)).IsSuccess);
-        Assert.Equal(["added", "extra"], (await service.GetUserClaims(direct)).Value!.Order());
+        Assert.Equal(["added"], (await service.GetUserClaims(direct)).Value);
 
         replace.Menus = [];
         await using (ServiceProvider failingProvider = CreateProvider(database,
@@ -2278,8 +2222,8 @@ public class RoleClaimServiceTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => failingService.UpdateUserClaims(replace));
         }
 
-        Assert.Equal(["added", "extra"], (await service.GetUserClaims(direct)).Value!.Order());
-        Assert.False(await context.UserClaimBlacklist.AnyAsync(x => x.OrganisationId == organisationId));
+        Assert.Equal(["added"], (await service.GetUserClaims(direct)).Value);
+        Assert.Equal(10, await context.UserClaimBlacklist.CountAsync(x => x.OrganisationId == organisationId));
         Assert.True((await service.UpdateUserClaims(replace)).IsSuccess);
         Assert.Empty((await service.GetUserClaims(direct)).Value!);
         Assert.Equal(10, await context.UserClaimBlacklist.CountAsync(x => x.OrganisationId == organisationId));
@@ -2312,22 +2256,14 @@ public class RoleClaimServiceTests
     [Theory]
     [InlineData("missing-role", ResultStatus.NotFound, "The role does not exist.")]
     [InlineData("inactive-role", ResultStatus.ValidationError, "The role is inactive.")]
-    [InlineData("missing-role-type", ResultStatus.NotFound, "The role type does not exist.")]
     [InlineData("inactive-type", ResultStatus.ValidationError, "The role type is inactive.")]
     [InlineData("incorrect-type", ResultStatus.ValidationError, "The specified role type does not match the role's assigned role type.")]
-    [InlineData("missing-context", ResultStatus.ValidationError, "An organisation ID is required for Organisation roles.")]
-    [InlineData("invalid-context", ResultStatus.ValidationError, "Provide an organisation ID in hyphenated GUID format.")]
-    [InlineData("platform-context", ResultStatus.ValidationError, "An organisation ID cannot be supplied for Platform roles.")]
-    [InlineData("missing-organisation", ResultStatus.NotFound, "The organisation does not exist.")]
-    [InlineData("inactive-organisation", ResultStatus.ValidationError, "The organisation is inactive.")]
+    [InlineData("organisation-context", ResultStatus.ValidationError, "An organisation ID cannot be supplied when updating role claims.")]
     [InlineData("missing-menu", ResultStatus.NotFound, "The menu '{menu}' does not exist.")]
     [InlineData("inactive-menu", ResultStatus.ValidationError, "The menu '{menu}' is inactive.")]
-    [InlineData("missing-association", ResultStatus.ValidationError, "The claim 'missing' is not associated with menu '{menu}'.")]
+    [InlineData("missing-association", ResultStatus.ValidationError, "The claim 'missing' is not associated with menu '{menu}' for the specified role type.")]
     [InlineData("inactive-association", ResultStatus.ValidationError, "The menu claim 'read' is inactive.")]
-    [InlineData("wrong-association-type", ResultStatus.ValidationError, "The menu claim 'read' does not belong to the specified role type.")]
-    [InlineData("missing-permission", ResultStatus.NotFound, "The permission 'read' does not exist.")]
-    [InlineData("inactive-permission", ResultStatus.ValidationError, "The permission 'read' is inactive.")]
-    [InlineData("wrong-permission-type", ResultStatus.ValidationError, "The permission 'read' does not belong to the specified role type.")]
+    [InlineData("wrong-association-type", ResultStatus.ValidationError, "The claim 'read' is not associated with menu '{menu}' for the specified role type.")]
     public async Task UpdateRoleClaimsReturnsSpecificValidationErrors(string scenario, ResultStatus status, string message)
     {
         using SqliteTestDatabase database = new();
@@ -2336,25 +2272,14 @@ public class RoleClaimServiceTests
             services.AddScoped<NexoraDbContext>(_ => database.CreateContext(interceptors: [observer])));
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
         NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
-        string roleCode = scenario == "platform-context" ? SeedingConstants.Roles.SupportCode : SeedingConstants.Roles.OwnerCode;
-        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == roleCode);
+        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         long platformId = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
-        Organisation organisation = new() { Name = "Organisation", Active = scenario != "inactive-organisation" };
         Menu menu = new() { Name = "Menu", Active = scenario != "inactive-menu" };
-        context.Add(organisation);
         context.MenuClaims.Add(new MenuClaim
         {
             Menu = menu, RoleTypeId = scenario == "wrong-association-type" ? platformId : role.RoleTypeId,
             ClaimValue = "read", Active = scenario != "inactive-association"
         });
-        if (scenario != "missing-permission")
-        {
-            context.Permissions.Add(new Permission
-            {
-                ClaimValue = "read", Name = "Read", Active = scenario != "inactive-permission",
-                RoleTypeId = scenario == "wrong-permission-type" ? platformId : role.RoleTypeId
-            });
-        }
 
         await context.SaveChangesAsync();
         if (scenario == "inactive-role")
@@ -2365,37 +2290,21 @@ public class RoleClaimServiceTests
         {
             await context.RoleTypes.Where(x => x.Id == role.RoleTypeId).ExecuteUpdateAsync(x => x.SetProperty(r => r.Active, false));
         }
-        if (scenario == "missing-role-type")
-        {
-            await context.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF");
-            await context.Roles.Where(x => x.Id == role.Id).ExecuteUpdateAsync(x => x.SetProperty(r => r.RoleTypeId, -1L));
-            await context.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON");
-        }
-
         UpdateRoleClaimsRequest request = new()
         {
             RoleId = scenario == "missing-role" ? Guid.NewGuid().ToString() : role.Id,
             RoleTypeId = scenario == "incorrect-type" ? platformId : role.RoleTypeId,
-            OrganisationId = scenario switch
-            {
-                "missing-context" => null,
-                "invalid-context" => "invalid",
-                "missing-organisation" => Guid.NewGuid().ToString(),
-                _ => organisation.Id
-            },
+            OrganisationId = scenario == "organisation-context" ? Guid.NewGuid().ToString() : null,
             Menus = [new MenuClaimsRequest { MenuId = scenario == "missing-menu" ? Guid.NewGuid().ToString() : menu.Id,
                 Claims = [scenario == "missing-association" ? "missing" : "read"] }]
         };
         observer.Queries.Clear();
         Result<bool> result = await scope.ServiceProvider.GetRequiredService<IRoleClaimService>().UpdateRoleClaims(request);
-        string roleQuery = Assert.Single(observer.Queries, sql => sql.Contains("FROM \"AspNetRoles\"", StringComparison.Ordinal));
-        Assert.DoesNotContain("RoleTypes", roleQuery, StringComparison.Ordinal);
-        int expectedRoleTypeQueries = scenario is "missing-role" or "inactive-role" ? 0 : 1;
-        Assert.Equal(expectedRoleTypeQueries, observer.Queries.Count(sql => sql.Contains("FROM \"RoleTypes\"", StringComparison.Ordinal)));
+        int expectedRoleQueries = scenario == "organisation-context" ? 0 : 1;
+        Assert.Equal(expectedRoleQueries, observer.Queries.Count(sql => sql.Contains("FROM \"AspNetRoles\"", StringComparison.Ordinal)));
         Assert.Equal(status, result.Status);
         Assert.Equal(message.Replace("{menu}", request.Menus[0].MenuId), result.Error);
-        Assert.Empty(await context.OrganisationRoleClaims.ToListAsync());
-        Assert.Empty(await context.RoleClaims.ToListAsync());
+        Assert.False(await context.RoleClaims.AnyAsync(x => x.ClaimValue == "read"));
     }
 
 
@@ -2415,15 +2324,6 @@ public class RoleClaimServiceTests
     }
 
 
-    private sealed class RejectAssignmentUpdate : IUserValidator<ApplicationUser>
-    {
-        public bool Enabled { get; set; }
-
-        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user) =>
-            Task.FromResult(Enabled ? IdentityResult.Failed(new IdentityError { Code = "Rejected", Description = "Assignment rejected." }) : IdentityResult.Success);
-    }
-
-
     private static UpdateRoleRequest EditRole(SqliteTestDatabase database, string id, string name = "Renamed", string code = "RENAMED", string type = SeedingConstants.RoleTypes.PlatformCode) =>
         new() { RoleId = id, Name = name, Code = code, RoleTypeId = ReadRoleTypeId(database, type), Description = "Edited" };
 
@@ -2434,7 +2334,6 @@ public class RoleClaimServiceTests
             Task.FromResult(IdentityResult.Failed(new IdentityError { Code = "InvalidRoleName", Description = "The role name failed validation." }));
     }
 
-#if ROLE_CLAIM_BUSINESS_METHODS
     [Fact]
     public async Task RoleCacheRetainsHitsAfterFailedWritesAndRefreshesAfterSuccessfulWrites()
     {
@@ -2443,29 +2342,33 @@ public class RoleClaimServiceTests
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
         NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
         IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
+        ICacheService cache = scope.ServiceProvider.GetRequiredService<ICacheService>();
         RoleResponse role = (await service.CreateRole(NewRole(database, "Cache probe", "CACHE_PROBE"))).Value!;
-        RoleIdRequest details = new() { RoleId = role.Id };
-        RoleRequest list = new() { SearchTerm = "CACHE_PROBE" };
-        Assert.Equal(string.Empty, (await service.GetRole(details)).Value!.Description);
-        Assert.Equal(string.Empty, Assert.Single((await service.GetRoles(list)).Value!.Items!).Description);
+        string detailsKey = RoleCacheKeys.GetRole(role.Id);
+        string listKey = RoleCacheKeys.GetRoles(new RoleRequest { SearchTerm = role.Name });
 
-        await context.Roles.Where(item => item.Id == role.Id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Description, "Changed outside the service"));
+        async ValueTask<string> ReadDescription(CancellationToken token) => await context.Roles.Where(x => x.Id == role.Id).Select(x => x.Description).SingleAsync();
+        async ValueTask<string> ReadListDescription(CancellationToken token) => Assert.Single((await service.GetRoles(new GetRoleRequest { SearchTerm = role.Name })).Value!.Items!).Description;
+
+        Assert.Equal(string.Empty, await cache.GetOrCreate(detailsKey, ReadDescription, CachePolicies.Roles));
+        Assert.Equal(string.Empty, await cache.GetOrCreate(listKey, ReadListDescription, CachePolicies.Roles));
+
+        await context.Roles.Where(x => x.Id == role.Id).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Description, "Changed outside the service"));
         Assert.Equal(ResultStatus.Conflict, (await service.CreateRole(NewRole(database, "Cache probe", "CACHE_PROBE"))).Status);
-        Assert.Equal(string.Empty, (await service.GetRole(details)).Value!.Description);
-        Assert.Equal(string.Empty, Assert.Single((await service.GetRoles(list)).Value!.Items!).Description);
+        Assert.Equal(string.Empty, await cache.GetOrCreate(detailsKey, ReadDescription, CachePolicies.Roles));
+        Assert.Equal(string.Empty, await cache.GetOrCreate(listKey, ReadListDescription, CachePolicies.Roles));
 
         UpdateRoleRequest update = new()
         {
             RoleId = role.Id, Name = role.Name, Code = role.Code, RoleTypeId = role.RoleTypeId, Description = "Committed update"
         };
         Assert.Equal(ResultStatus.ValidationError, (await service.UpdateRole(update)).Status);
-        Assert.Equal(string.Empty, (await service.GetRole(details)).Value!.Description);
-        Assert.Equal(string.Empty, Assert.Single((await service.GetRoles(list)).Value!.Items!).Description);
+        Assert.Equal(string.Empty, await cache.GetOrCreate(detailsKey, ReadDescription, CachePolicies.Roles));
+        Assert.Equal(string.Empty, await cache.GetOrCreate(listKey, ReadListDescription, CachePolicies.Roles));
 
         Assert.Equal(ResultStatus.Success, (await service.UpdateRole(update)).Status);
-        Assert.Equal("Committed update", (await service.GetRole(details)).Value!.Description);
-        Assert.Equal("Committed update", Assert.Single((await service.GetRoles(list)).Value!.Items!).Description);
+        Assert.Equal("Committed update", await cache.GetOrCreate(detailsKey, ReadDescription, CachePolicies.Roles));
+        Assert.Equal("Committed update", await cache.GetOrCreate(listKey, ReadListDescription, CachePolicies.Roles));
     }
 
     [Fact]
@@ -2485,7 +2388,7 @@ public class RoleClaimServiceTests
         RoleResponse alpha = Assert.IsType<RoleResponse>(created.Value);
         Assert.Equal("TEST_ALPHA", alpha.Code);
         Assert.False(alpha.IsSystemDefined);
-        Assert.Equal("Test Alpha", (await service.GetRole(new RoleIdRequest { RoleId = alpha.Id })).Value!.Name);
+        Assert.Equal("Test Alpha", Assert.Single((await service.GetRoles()).Value!, x => x.Id == alpha.Id).Name);
         Assert.Equal(ResultStatus.Conflict, (await service.CreateRole(NewRole(database, "TEST ALPHA", "OTHER"))).Status);
         Assert.Equal(ResultStatus.Conflict, (await service.CreateRole(NewRole(database, "Other", "test_alpha"))).Status);
 
@@ -2493,7 +2396,7 @@ public class RoleClaimServiceTests
         await service.CreateRole(NewRole(database, "Test Organisation", "TEST_ORG", SeedingConstants.RoleTypes.OrganisationCode));
         Assert.Equal(ResultStatus.Success, (await service.ToggleRole(new RoleIdRequest { RoleId = beta.Id })).Status);
 
-        RoleRequest filter = new() { SearchTerm = " test ", Active = true, RoleTypeId = 11, PageSize = 1 };
+        GetRoleRequest filter = new() { SearchTerm = " Test ", Active = true, RoleTypeId = ReadRoleTypeId(database, SeedingConstants.RoleTypes.PlatformCode), PageSize = 1 };
         Assert.Equal(nameof(ApplicationRole.Name), filter.OrderBy);
         PagedResponse<RoleResponse> first = (await service.GetRoles(filter)).Value!;
         Assert.Equal(alpha.Id, Assert.Single(first.Items!).Id);
@@ -2521,7 +2424,7 @@ public class RoleClaimServiceTests
         Assert.Equal(2, second.MetaData.TotalCount);
         Assert.Equal(2, second.MetaData.TotalPages);
 
-        PagedResponse<RoleResponse> empty = (await service.GetRoles(new RoleRequest { SearchTerm = "no matching role" })).Value!;
+        PagedResponse<RoleResponse> empty = (await service.GetRoles(new GetRoleRequest { SearchTerm = "no matching role" })).Value!;
         Assert.Empty(empty.Items!);
         Assert.Equal(0, empty.MetaData!.TotalCount);
         Assert.Equal(0, empty.MetaData.TotalPages);
@@ -2535,12 +2438,10 @@ public class RoleClaimServiceTests
         Assert.Equal("Updated", updated.Value.Description);
         Assert.True(updated.Value.Active);
         scope.ServiceProvider.GetRequiredService<IMapper>().ConfigurationProvider.AssertConfigurationIsValid();
-        Assert.Equal(ResultStatus.NoContent, (await service.DeleteRole(new RoleIdRequest { RoleId = alpha.Id })).Status);
-        Assert.Equal(ResultStatus.NotFound, (await service.GetRole(new RoleIdRequest { RoleId = alpha.Id })).Status);
+        Assert.Equal(ResultStatus.Success, (await service.DeleteRole(new RoleIdRequest { RoleId = alpha.Id })).Status);
+        Assert.DoesNotContain((await service.GetRoles()).Value!, x => x.Id == alpha.Id);
 
-        Assert.Contains(log.Events, x => x.Level == LogLevel.Information && x.Message.StartsWith("Role creation request received", StringComparison.Ordinal));
-        Assert.Contains(log.Events, x => x.Level == LogLevel.Warning && x.Message.Contains("already exists", StringComparison.Ordinal));
-        Assert.Contains(log.Events, x => x.Level == LogLevel.Warning && x.Message.Contains("role type does not exist", StringComparison.Ordinal));
+        Assert.Contains(log.Events, x => x.Level == LogLevel.Information && x.Message.StartsWith("Role creation requested", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -2560,7 +2461,7 @@ public class RoleClaimServiceTests
             new ApplicationRole { Id = firstId, Name = "Equal display name", NormalizedName = "EQUAL DISPLAY NAME B", Code = "SORT_B", RoleTypeId = typeId });
         await context.SaveChangesAsync();
 
-        RoleRequest request = new() { SearchTerm = "equal display name", PageSize = 1 };
+        GetRoleRequest request = new() { SearchTerm = "Equal display name", PageSize = 1 };
         Assert.Equal(firstId, Assert.Single((await service.GetRoles(request)).Value!.Items!).Id);
         request.PageNumber = 2;
         Assert.Equal(secondId, Assert.Single((await service.GetRoles(request)).Value!.Items!).Id);
@@ -2581,47 +2482,54 @@ public class RoleClaimServiceTests
         ApplicationUser staff = await CreateUserAsync(context, users, "staff-test", SeedingConstants.UserTypes.StaffCode);
         ApplicationUser admin = await CreateUserAsync(context, users, "admin-test", SeedingConstants.UserTypes.StaffCode);
         ApplicationUser customer = await CreateUserAsync(context, users, "customer-test", SeedingConstants.UserTypes.CustomerCode);
-        string superAdmin = await context.Roles.Where(role => role.Code == SeedingConstants.Roles.SuperAdminCode).Select(role => role.Id).SingleAsync();
-        string support = await context.Roles.Where(role => role.Code == SeedingConstants.Roles.SupportCode).Select(role => role.Id).SingleAsync();
-        string owner = await context.Roles.Where(role => role.Code == SeedingConstants.Roles.OwnerCode).Select(role => role.Id).SingleAsync();
+        string superAdmin = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.SuperAdminCode).Select(x => x.Id).SingleAsync();
+        string support = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.SupportCode).Select(x => x.Id).SingleAsync();
+        string owner = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.OwnerCode).Select(x => x.Id).SingleAsync();
+        string member = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.MemberCode).Select(x => x.Id).SingleAsync();
         RoleResponse custom = (await service.CreateRole(NewRole(database, "Platform reader", "READER"))).Value!;
-        Assert.Equal(ResultStatus.Conflict, (await service.ChangeUserRole(ChangeRole(staff.Id, custom.Id))).Status);
-        Assert.False(await context.UserRoles.AnyAsync(link => link.UserId == staff.Id));
 
-        Assert.True((await users.AddToRoleAsync((await users.FindByIdAsync(staff.Id))!, SeedingConstants.Roles.SupportName)).Succeeded);
-        Assert.True((await users.AddToRoleAsync((await users.FindByIdAsync(admin.Id))!, SeedingConstants.Roles.SuperAdminName)).Succeeded);
-        Assert.True((await users.AddToRoleAsync((await users.FindByIdAsync(customer.Id))!, SeedingConstants.Roles.CustomerName)).Succeeded);
+        Assert.Equal(ResultStatus.Conflict, (await service.RemoveUserFromRole(Replacement(staff.Id, support, custom.Id))).Status);
+        Assert.False(await context.UserRoles.AnyAsync(x => x.UserId == staff.Id));
+        await AddPlatformAssignment(context, staff, support);
+        await AddPlatformAssignment(context, admin, superAdmin);
+
+        RoleIdRequest protectedRole = new() { RoleId = superAdmin };
         Assert.Equal(ResultStatus.Forbidden, (await service.UpdateRole(new UpdateRoleRequest
         {
             RoleId = superAdmin, Name = "Renamed", Code = SeedingConstants.Roles.SuperAdminCode, RoleTypeId = ReadRoleTypeId(database, SeedingConstants.RoleTypes.PlatformCode)
         })).Status);
-        Assert.Equal(ResultStatus.Forbidden, (await service.ToggleRole(new RoleIdRequest { RoleId = superAdmin })).Status);
-        Assert.Equal(ResultStatus.Forbidden, (await service.DeleteRole(new RoleIdRequest { RoleId = superAdmin })).Status);
-        Assert.Equal(ResultStatus.Forbidden, (await service.ChangeUserRole(ChangeRole(staff.Id, superAdmin))).Status);
-        Assert.Equal(ResultStatus.Forbidden, (await service.ChangeUserRole(ChangeRole(admin.Id, support))).Status);
-        Assert.Equal(ResultStatus.NoContent, (await service.ChangeUserRole(ChangeRole(admin.Id, superAdmin))).Status);
-        Assert.Equal(ResultStatus.ValidationError, (await service.ChangeUserRole(ChangeRole(staff.Id, owner))).Status);
-        Assert.Equal(ResultStatus.NotFound, (await service.ChangeUserRole(ChangeRole(staff.Id, Guid.NewGuid().ToString()))).Status);
-        Assert.Equal(ResultStatus.Forbidden, (await service.ChangeUserRole(ChangeRole(customer.Id, custom.Id))).Status);
-        string customerRole = await context.Roles.Where(role => role.Code == SeedingConstants.Roles.CustomerCode).Select(role => role.Id).SingleAsync();
-        Assert.Equal(ResultStatus.ValidationError, (await service.ChangeUserRole(ChangeRole(staff.Id, customerRole))).Status);
+        Assert.Equal(ResultStatus.Forbidden, (await service.ToggleRole(protectedRole)).Status);
+        Assert.Equal(ResultStatus.Forbidden, (await service.DeleteRole(protectedRole)).Status);
+        Assert.True((await service.RemoveUserFromRole(Replacement(admin.Id, superAdmin, superAdmin))).Value);
+        Assert.Equal(ResultStatus.ValidationError, (await service.RemoveUserFromRole(Replacement(staff.Id, support, owner))).Status);
+        Assert.Equal(ResultStatus.NotFound, (await service.RemoveUserFromRole(Replacement(staff.Id, support, Guid.NewGuid().ToString()))).Status);
+        Assert.Equal(ResultStatus.Conflict, (await service.RemoveUserFromRole(Replacement(customer.Id, support, custom.Id))).Status);
+        Assert.False(await context.UserRoles.AnyAsync(x => x.UserId == customer.Id));
+
+        Organisation organisation = new() { Name = "Protected ownership" };
+        OrganisationMembership membership = new() { UserId = customer.Id, Organisation = organisation };
+        context.UserRoles.Add(new ApplicationUserRole { UserId = customer.Id, RoleId = owner, OrganisationMembership = membership });
+        await context.SaveChangesAsync();
+        RemoveUserFromRoleRequest ownerReplacement = Replacement(customer.Id, owner, member);
+        ownerReplacement.OrganisationId = organisation.Id;
+        Assert.Equal(ResultStatus.Conflict, (await service.RemoveUserFromRole(ownerReplacement)).Status);
+        Assert.Equal(owner, await context.UserRoles.Where(x => x.OrganisationMembershipId == membership.Id).Select(x => x.RoleId).SingleAsync());
 
         RoleIdRequest customRole = new() { RoleId = custom.Id };
-        Assert.Equal(ResultStatus.Success, (await service.ToggleRole(new RoleIdRequest { RoleId = customRole.RoleId })).Status);
-        Assert.Equal(ResultStatus.Conflict, (await service.ChangeUserRole(ChangeRole(staff.Id, custom.Id))).Status);
-        Assert.Equal(ResultStatus.Success, (await service.ToggleRole(new RoleIdRequest { RoleId = customRole.RoleId })).Status);
-        Assert.Equal(ResultStatus.NoContent, (await service.ChangeUserRole(ChangeRole(staff.Id, custom.Id))).Status);
-        Assert.Equal(ResultStatus.NoContent, (await service.ChangeUserRole(ChangeRole(staff.Id, custom.Id))).Status);
-        Assert.Equal(custom.Id, (await service.GetUserRole(new UserRequest { UserId = staff.Id })).Value!.Id);
-        Assert.Equal(custom.Id, await context.UserRoles.Where(link => link.UserId == staff.Id).Select(link => link.RoleId).SingleAsync());
-        Assert.Equal(ResultStatus.Conflict, (await service.ToggleRole(new RoleIdRequest { RoleId = customRole.RoleId })).Status);
+        Assert.True((await service.ToggleRole(customRole)).IsSuccess);
+        Assert.Equal(ResultStatus.Conflict, (await service.RemoveUserFromRole(Replacement(staff.Id, support, custom.Id))).Status);
+        Assert.True((await service.ToggleRole(customRole)).IsSuccess);
+        Assert.True((await service.RemoveUserFromRole(Replacement(staff.Id, support, custom.Id))).Value);
+        Assert.True((await service.RemoveUserFromRole(Replacement(staff.Id, support, custom.Id))).Value);
+        Assert.Equal(custom.Id, (await service.GetRoleByUserId(new UserRequest { UserId = staff.Id })).Value!.Id);
+        Assert.Equal(custom.Id, await context.UserRoles.Where(x => x.UserId == staff.Id).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(ResultStatus.Conflict, (await service.ToggleRole(customRole)).Status);
         Assert.Equal(ResultStatus.Conflict, (await service.DeleteRole(customRole)).Status);
 
-        // A legacy writer can still create an inconsistent row in the existing Identity schema.
-        Assert.True((await users.AddToRoleAsync((await users.FindByIdAsync(staff.Id))!, SeedingConstants.Roles.SupportName)).Succeeded);
-        Assert.Equal(ResultStatus.Conflict, (await service.ChangeUserRole(ChangeRole(staff.Id, support))).Status);
-        Assert.Equal(ResultStatus.Conflict, (await service.GetUserRole(new UserRequest { UserId = staff.Id })).Status);
-        Assert.Equal(2, await context.UserRoles.CountAsync(link => link.UserId == staff.Id));
+        await Assert.ThrowsAsync<DbUpdateException>(() => AddPlatformAssignment(context, staff, support));
+        context.ChangeTracker.Clear();
+        Assert.Equal(custom.Id, (await service.GetRoleByUserId(new UserRequest { UserId = staff.Id })).Value!.Id);
+        Assert.Equal(1, await context.UserRoles.CountAsync(x => x.UserId == staff.Id));
     }
 
     [Fact]
@@ -2638,29 +2546,30 @@ public class RoleClaimServiceTests
             NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
             UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             ApplicationUser user = await CreateUserAsync(context, users, "rollback-user", SeedingConstants.UserTypes.StaffCode);
-            Assert.True((await users.AddToRoleAsync(user, SeedingConstants.Roles.SupportName)).Succeeded);
+            string supportId = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.SupportCode).Select(x => x.Id).SingleAsync();
+            await AddPlatformAssignment(context, user, supportId);
             userId = user.Id;
             originalRoleId = await context.UserRoles.Where(link => link.UserId == userId).Select(link => link.RoleId).SingleAsync();
             IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
             newRoleId = (await service.CreateRole(NewRole(database, "Alternate", "ALTERNATE"))).Value!.Id;
             auditCount = await context.AuditTrails.CountAsync();
+            await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectReplacementAudit BEFORE UPDATE OF RoleId ON AspNetUserRoles BEGIN SELECT RAISE(ABORT, 'Test replacement rejected'); END;");
         }
 
-        await using ServiceProvider rejecting = CreateProvider(database,
-            services => services.AddScoped<IUserValidator<ApplicationUser>, RejectSecondUserUpdate>());
+        await using ServiceProvider rejecting = CreateProvider(database);
         await using AsyncServiceScope rejectedScope = rejecting.CreateAsyncScope();
         IRoleClaimService roleClaims = rejectedScope.ServiceProvider.GetRequiredService<IRoleClaimService>();
-        Result<bool> failure = await roleClaims.ChangeUserRole(ChangeRole(userId, newRoleId));
+        Result<bool> failure = await roleClaims.RemoveUserFromRole(Replacement(userId, originalRoleId, newRoleId));
 
         Assert.Equal(ResultStatus.ValidationError, failure.Status);
-        Assert.Contains("InvalidUserName", Assert.Single(failure.Errors!["Identity"]));
+        Assert.Equal("Role replacement failed.", failure.Error);
         NexoraDbContext reader = rejectedScope.ServiceProvider.GetRequiredService<NexoraDbContext>();
         Assert.Equal(originalRoleId, await reader.UserRoles.Where(link => link.UserId == userId).Select(link => link.RoleId).SingleAsync());
         Assert.Equal(auditCount, await reader.AuditTrails.CountAsync());
     }
 
     [Fact]
-    public async Task BulkClaimsRejectUnsupportedEndpointsAndReservedPermissions()
+    public async Task BulkClaimsRejectSelectionsMissingFromTheRequestedMenu()
     {
         using SqliteTestDatabase database = new();
         await using ServiceProvider provider = CreateProvider(database);
@@ -2670,25 +2579,31 @@ public class RoleClaimServiceTests
         RoleResponse role = (await service.CreateRole(NewRole(database, "Catalogue reader", "CATALOGUE_READER"))).Value!;
         (Menu alpha, _) = await AddPermissionMenus(context);
         string reserved = SeedingConstants.Administration.PermissionCodes[0];
-        await AddPermissionsAsync(context, "public", "unsecured", "unmarked", "retired", reserved);
         string[] disallowed = ["public", "unsecured", "unmarked", "retired"];
-        List<Permission> permissions = await context.Permissions.Where(x => disallowed.Contains(x.ClaimValue) || x.ClaimValue == reserved).ToListAsync();
-        context.MenuClaims.AddRange(permissions.Select(x => new MenuClaim { MenuId = alpha.Id, RoleTypeId = x.RoleTypeId, ClaimValue = x.ClaimValue }));
+        await AddPermissionsAsync(context, [.. disallowed, reserved]);
+        context.MenuClaims.Add(new MenuClaim { MenuId = alpha.Id, RoleTypeId = role.RoleTypeId, ClaimValue = reserved });
         await context.SaveChangesAsync();
 
-        IReadOnlyList<PermissionResponse> available = (await service.GetPermissions()).Value!;
-        Assert.DoesNotContain(available, x => disallowed.Contains(x.Code));
-        Assert.True(Assert.Single(available, x => x.Code == reserved).ReservedForSuperAdmin);
-
-        UpdateRoleClaimsRequest request = new() { RoleId = role.Id, Menus = [SelectMenu(alpha, reserved)] };
-        Assert.Equal(ResultStatus.Forbidden, (await service.UpdateRoleClaims(request)).Status);
+        List<PermissionResponse> catalogue = (await service.GetPermissions(new GetPermissionRequest())).Value!;
+        Assert.Contains(catalogue, x => x.ClaimValue == reserved);
+        Assert.All(disallowed, code => Assert.Contains(catalogue, x => x.ClaimValue == code));
+        UpdateRoleClaimsRequest request = new() { RoleId = role.Id, RoleTypeId = role.RoleTypeId, Menus = [SelectMenu(alpha, "reports-read", reserved)] };
         foreach (string code in disallowed)
         {
-            request.Menus = [SelectMenu(alpha, code)];
-            Assert.Equal(ResultStatus.ValidationError, (await service.UpdateRoleClaims(request)).Status);
+            request.Menus = [SelectMenu(alpha, "reports-read", code)];
+            Result<bool> unsupported = await service.UpdateRoleClaims(request);
+            Assert.Equal(ResultStatus.ValidationError, unsupported.Status);
+            Assert.Equal($"The claim '{code}' is not associated with menu '{alpha.Id}' for the specified role type.", unsupported.Error);
         }
 
         Assert.Empty(await context.RoleClaims.Where(x => x.RoleId == role.Id).ToListAsync());
+
+        UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        ApplicationUser user = await CreateUserAsync(context, users, "restricted-claims", SeedingConstants.UserTypes.StaffCode);
+        await AddPlatformAssignment(context, user, role.Id);
+        MenuClaimRequest unsupportedSelection = SelectUserMenu(alpha, disallowed[0]);
+        Assert.Equal(ResultStatus.ValidationError, (await service.UpdateUserClaims(new UpdateClaimsRequest { UserId = user.Id, Menus = [unsupportedSelection] })).Status);
+        Assert.Empty(await context.UserClaims.Where(x => x.UserId == user.Id).ToListAsync());
     }
 
     [Fact]
@@ -2703,105 +2618,54 @@ public class RoleClaimServiceTests
         RoleResponse role = (await service.CreateRole(NewRole(database, "Menu reader", "MENU_READER"))).Value!;
         ApplicationUser first = await CreateUserAsync(context, users, "menu-first", SeedingConstants.UserTypes.StaffCode);
         ApplicationUser second = await CreateUserAsync(context, users, "menu-second", SeedingConstants.UserTypes.StaffCode);
-        Assert.True((await users.AddToRoleAsync(first, role.Name)).Succeeded);
-        Assert.True((await users.AddToRoleAsync(second, role.Name)).Succeeded);
+        await AddPlatformAssignment(context, first, role.Id);
+        await AddPlatformAssignment(context, second, role.Id);
         (Menu alpha, Menu beta) = await AddPermissionMenus(context);
 
-        UpdateRoleClaimsRequest roleSelection = new() { RoleId = role.Id, Menus = [SelectMenu(alpha, "reports-read")] };
-        Assert.Equal(ResultStatus.ValidationError, (await service.UpdateRoleClaims(roleSelection)).Status);
-        roleSelection.Menus = [SelectMenu(alpha, "reports-read"), SelectMenu(beta, "reports-read")];
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateRoleClaims(roleSelection)).Status);
+        UpdateRoleClaimsRequest roleSelection = new() { RoleId = role.Id, RoleTypeId = role.RoleTypeId, Menus = [SelectMenu(alpha, "reports-read"), SelectMenu(beta, "reports-read")] };
+        Assert.True((await service.UpdateRoleClaims(roleSelection)).Value);
         Assert.Equal(2, (await service.GetRoleClaims(new RoleIdRequest { RoleId = role.Id })).Value!.Count);
-        Assert.Single(await context.RoleClaims.Where(x => x.RoleId == role.Id).ToListAsync());
-
-        context.UserClaims.Add(new ApplicationUserClaim
-        {
-            UserId = first.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "reports-read"
-        });
-        await context.SaveChangesAsync();
+        Assert.Equal(2, await context.RoleClaims.CountAsync(x => x.RoleId == role.Id));
 
         UserRequest firstRequest = new() { UserId = first.Id };
         UserRequest secondRequest = new() { UserId = second.Id };
         string? userStamp = first.ConcurrencyStamp;
-        UpdateUserClaimsRequest scoped = new() { UserId = first.Id, Menus = [SelectUserMenu(alpha, ("reports-read", true))] };
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(scoped)).Status);
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(scoped)).Status);
+        UpdateClaimsRequest selection = new() { UserId = first.Id, Menus = [SelectUserMenu(alpha, "reports-export"), SelectUserMenu(beta, "reports-read")] };
+        Assert.True((await service.UpdateUserClaims(selection)).IsSuccess);
+        Assert.True((await service.UpdateUserClaims(selection)).IsSuccess);
         Assert.Equal(userStamp, await context.Users.Where(x => x.Id == first.Id).Select(x => x.ConcurrencyStamp).SingleAsync());
-        Assert.Single(await context.UserClaimBlacklist.ToListAsync());
-        EffectivePermissionsResponse scopedResult = (await service.GetEffectivePermissions(firstRequest)).Value!;
-        Assert.Contains("reports-read", scopedResult.Permissions);
-        Assert.Equal(beta.Id, Assert.Single(scopedResult.PermissionsByMenu).MenuId);
-        Assert.Equal(2, (await service.GetEffectivePermissions(secondRequest)).Value!.PermissionsByMenu.Count);
-        UserMenuClaimsResponse firstMenu = Assert.Single((await service.GetUserClaims(firstRequest)).Value!, x => x.MenuId == alpha.Id);
-        UserMenuClaimResponse read = Assert.Single(firstMenu.Claims, x => x.Claim == "reports-read");
-        Assert.Equal("Alpha", firstMenu.Menu);
-        Assert.True(read.Inherited && read.Direct && read.BlackListed);
-        Assert.DoesNotContain(firstMenu.Claims, x => x.Claim == "reports-export");
+
+        ApplicationUserClaim direct = await context.UserClaims.SingleAsync(x => x.UserId == first.Id);
+        Assert.Equal((alpha.Id, "reports-export"), (direct.MenuId, direct.ClaimValue));
+        Assert.False(await context.UserClaimBlacklist.AnyAsync(x => x.UserId == first.Id));
+
+        List<AllUserMenuClaimsResponse> firstMenus = (await service.GetAllClaims(firstRequest)).Value!;
+        Assert.False(Assert.Single(firstMenus.Single(x => x.MenuId == alpha.Id).Claims, x => x.Claim == "reports-read").BlackListed);
+        Assert.False(Assert.Single(firstMenus.Single(x => x.MenuId == beta.Id).Claims).BlackListed);
+        List<AllUserMenuClaimsResponse> otherMenus = (await service.GetAllClaims(secondRequest)).Value!;
+        Assert.Equal(2, otherMenus.Count);
+        Assert.All(otherMenus, x => Assert.All(x.Claims, claim => Assert.False(claim.BlackListed)));
+        Assert.Empty(await context.UserClaims.Where(x => x.UserId == second.Id).ToListAsync());
 
         UserClaimBlacklist global = new() { UserId = first.Id, Claim = "REPORTS-READ" };
         context.UserClaimBlacklist.Add(global);
         await context.SaveChangesAsync();
-        Assert.Empty((await service.GetEffectivePermissions(firstRequest)).Value!.Permissions);
-        Assert.Contains("reports-read", (await service.GetEffectivePermissions(secondRequest)).Value!.Permissions);
+        firstMenus = (await service.GetAllClaims(firstRequest)).Value!;
+        Assert.All(firstMenus.SelectMany(x => x.Claims).Where(x => x.Claim == "reports-read"), x => Assert.True(x.BlackListed));
         context.UserClaimBlacklist.Remove(global);
         await context.SaveChangesAsync();
-        Assert.Equal(beta.Id, Assert.Single((await service.GetEffectivePermissions(firstRequest)).Value!.PermissionsByMenu).MenuId);
 
-        UpdateUserClaimsRequest userSelection = new()
-        {
-            UserId = first.Id,
-            Menus = [SelectUserMenu(alpha, ("reports-read", true), ("reports-export", false)), SelectUserMenu(beta, ("reports-read", false))]
-        };
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(userSelection)).Status);
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(userSelection)).Status);
-        Assert.Equal(2, await context.UserClaims.CountAsync(x => x.UserId == first.Id && x.MenuId != null));
-        Assert.False(await context.UserClaims.AnyAsync(x => x.UserId == first.Id && x.MenuId == alpha.Id && x.ClaimValue == "reports-read"));
-        Assert.Single(await context.UserClaimBlacklist.Where(x => x.UserId == first.Id).ToListAsync());
-        Assert.Equal(new[] { "reports-export", "reports-read" }, (await service.GetEffectivePermissions(firstRequest)).Value!.Permissions);
-
-        ApplicationUserClaim legacy = await context.UserClaims.SingleAsync(x => x.UserId == first.Id && x.MenuId == null);
-        context.UserClaims.Remove(legacy);
-        await context.SaveChangesAsync();
-        Assert.True(await context.UserClaims.AnyAsync(x => x.UserId == first.Id && x.MenuId == beta.Id && x.ClaimValue == "reports-read"));
-
-        userSelection.Menus = [SelectUserMenu(alpha, ("reports-read", false), ("reports-export", true))];
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(userSelection)).Status);
-        Assert.Equal("reports-read", (await context.UserClaims.SingleAsync(x => x.UserId == first.Id && x.MenuId == alpha.Id)).ClaimValue);
-        Assert.Equal("REPORTS-EXPORT", (await context.UserClaimBlacklist.SingleAsync(x => x.UserId == first.Id)).Claim);
-        Assert.Equal(2, (await service.GetEffectivePermissions(firstRequest)).Value!.PermissionsByMenu.Count);
-
-        userSelection.Menus = [SelectUserMenu(beta, ("reports-export", false))];
-        Assert.Equal(ResultStatus.ValidationError, (await service.UpdateUserClaims(userSelection)).Status);
-        userSelection.Menus = [SelectUserMenu(alpha, (SeedingConstants.Administration.PermissionCodes[0], false))];
-        Assert.Equal(ResultStatus.Forbidden, (await service.UpdateUserClaims(userSelection)).Status);
-
-        userSelection.Menus = [SelectUserMenu(alpha)];
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(userSelection)).Status);
-        Assert.False(await context.UserClaims.AnyAsync(x => x.UserId == first.Id && x.MenuId == alpha.Id));
-        Assert.True(await context.UserClaims.AnyAsync(x => x.UserId == first.Id && x.MenuId == beta.Id));
+        selection.Menus = [SelectUserMenu(beta, "reports-export")];
+        Assert.Equal(ResultStatus.ValidationError, (await service.UpdateUserClaims(selection)).Status);
+        Assert.Equal(direct.Id, await context.UserClaims.Where(x => x.UserId == first.Id).Select(x => x.Id).SingleAsync());
+        selection.Menus = [SelectUserMenu(alpha, "reports-read"), SelectUserMenu(beta, "reports-read")];
+        Assert.True((await service.UpdateUserClaims(selection)).IsSuccess);
+        Assert.Empty(await context.UserClaims.Where(x => x.UserId == first.Id).ToListAsync());
         Assert.Empty(await context.UserClaimBlacklist.Where(x => x.UserId == first.Id).ToListAsync());
-        Assert.Equal("reports-read", (await context.RoleClaims.SingleAsync(x => x.RoleId == role.Id)).ClaimValue);
+        Assert.Equal(2, await context.RoleClaims.CountAsync(x => x.RoleId == role.Id));
 
-        roleSelection.Menus = [SelectMenu(alpha, "reports-export")];
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateRoleClaims(roleSelection)).Status);
-        userSelection.Menus = [SelectUserMenu(alpha, ("reports-export", true))];
-        Assert.Equal(ResultStatus.NoContent, (await service.UpdateUserClaims(userSelection)).Status);
-        EffectivePermissionsResponse remaining = (await service.GetEffectivePermissions(firstRequest)).Value!;
-        Assert.Equal(new[] { "reports-read" }, remaining.Permissions);
-        Assert.Equal(beta.Id, Assert.Single(remaining.PermissionsByMenu).MenuId);
-        Assert.Equal(new[] { "reports-export" }, (await service.GetEffectivePermissions(secondRequest)).Value!.Permissions);
-        string systemRole = await context.Roles.Where(x => x.RoleTypeId == alpha.RoleTypeId && x.IsSystemDefined)
-            .Select(x => x.Id).FirstAsync();
-        Assert.Equal(ResultStatus.Forbidden, (await service.UpdateRoleClaims(new UpdateRoleClaimsRequest
-        {
-            RoleId = systemRole, Menus = [SelectMenu(alpha)]
-        })).Status);
-        userSelection.Menus = [SelectUserMenu(alpha, (SeedingConstants.Administration.PermissionCodes[0], true))];
-        Assert.Equal(ResultStatus.Forbidden, (await service.UpdateUserClaims(userSelection)).Status);
-
-        await context.Menus.Where(x => x.Id == alpha.Id || x.Id == beta.Id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Active, false));
-        Assert.Empty((await service.GetEffectivePermissions(firstRequest)).Value!.Permissions);
+        await context.Menus.Where(x => x.Id == alpha.Id || x.Id == beta.Id).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Active, false));
+        Assert.Empty((await service.GetAllClaims(firstRequest)).Value!);
     }
 
     [Fact]
@@ -2820,13 +2684,13 @@ public class RoleClaimServiceTests
             UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             role = (await service.CreateRole(NewRole(database, "Rollback menus", "ROLLBACK_MENUS"))).Value!;
             ApplicationUser user = await CreateUserAsync(context, users, "menu-rollback", SeedingConstants.UserTypes.StaffCode);
-            Assert.True((await users.AddToRoleAsync(user, role.Name)).Succeeded);
+            await AddPlatformAssignment(context, user, role.Id);
             userId = user.Id;
             (alpha, beta) = await AddPermissionMenus(context);
-            Assert.Equal(ResultStatus.NoContent, (await service.UpdateRoleClaims(new UpdateRoleClaimsRequest
+            Assert.True((await service.UpdateRoleClaims(new UpdateRoleClaimsRequest
             {
-                RoleId = role.Id, Menus = [SelectMenu(alpha, "reports-read"), SelectMenu(beta, "reports-read")]
-            })).Status);
+                RoleId = role.Id, RoleTypeId = role.RoleTypeId, Menus = [SelectMenu(alpha, "reports-read"), SelectMenu(beta, "reports-read")]
+            })).Value);
         }
 
         await using ServiceProvider failing = CreateProvider(database, services =>
@@ -2835,66 +2699,37 @@ public class RoleClaimServiceTests
         IRoleClaimService failingService = failingScope.ServiceProvider.GetRequiredService<IRoleClaimService>();
         await Assert.ThrowsAsync<InvalidOperationException>(() => failingService.UpdateRoleClaims(new UpdateRoleClaimsRequest
         {
-            RoleId = role.Id, Menus = [SelectMenu(alpha, "reports-export")]
+            RoleId = role.Id, RoleTypeId = role.RoleTypeId, Menus = [SelectMenu(alpha, "reports-export")]
         }));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => failingService.UpdateUserClaims(new UpdateUserClaimsRequest
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingService.UpdateUserClaims(new UpdateClaimsRequest
         {
-            UserId = userId, Menus = [SelectUserMenu(alpha, ("reports-export", false), ("reports-read", true))]
+            UserId = userId, Menus = [SelectUserMenu(alpha, "reports-export")]
         }));
 
         await using NexoraDbContext reader = database.CreateContext();
-        Assert.Equal("reports-read", (await reader.RoleClaims.SingleAsync(x => x.RoleId == role.Id)).ClaimValue);
+        Assert.Equal(new[] { alpha.Id, beta.Id }.Order(), (await reader.RoleClaims.Where(x => x.RoleId == role.Id && x.ClaimValue == "reports-read").Select(x => x.MenuId).ToListAsync()).Order());
+        Assert.Equal(2, await reader.RoleClaims.CountAsync(x => x.RoleId == role.Id));
         Assert.Empty(await reader.UserClaims.Where(x => x.UserId == userId).ToListAsync());
         Assert.Empty(await reader.UserClaimBlacklist.Where(x => x.UserId == userId).ToListAsync());
     }
 
-#else
-    private const string PendingBusinessMethods = "RoleClaimService business methods are being rebuilt.";
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void RoleCacheRetainsHitsAfterFailedWritesAndRefreshesAfterSuccessfulWrites() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void RoleLifecycleValidatesUniquenessAndUsesStableFilteredPagination() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void EqualDisplayNamesUseRoleIdToStabilisePageBoundaries() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void RoleReplacementProtectsFoundationRolesAndRejectsInconsistentAssignments() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void FailedRoleReplacementRollsBackTheRemovalAndAudit() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void BulkClaimsRejectUnsupportedEndpointsAndReservedPermissions() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void MenuSelectionsAndExclusionsApplyOnlyToTheRequestedUserAndMenu() => throw new InvalidOperationException(PendingBusinessMethods);
-
-    [Fact(Skip = PendingBusinessMethods)]
-    public void BulkPermissionWritesRollBackClaimsAndExclusionsWhenCommitFails() => throw new InvalidOperationException(PendingBusinessMethods);
-#endif
 
     [Fact]
-    public async Task DuplicateBlacklistKeysAreRejectedForNullAndPopulatedMenus()
+    public async Task BlacklistScopeRequiresAnOrganisationOrAnIndividualUser()
     {
         using SqliteTestDatabase database = new();
         await using ServiceProvider provider = CreateProvider(database);
         await using AsyncServiceScope scope = provider.CreateAsyncScope();
         NexoraDbContext context = scope.ServiceProvider.GetRequiredService<NexoraDbContext>();
-        UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        ApplicationUser user = await CreateUserAsync(context, users, "duplicate-exclusion", SeedingConstants.UserTypes.StaffCode);
         (Menu alpha, _) = await AddPermissionMenus(context);
 
         foreach (string? menuId in new string?[] { null, alpha.Id })
         {
-            context.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, Claim = "REPORTS-READ", MenuId = menuId });
-            await context.SaveChangesAsync();
-            await using NexoraDbContext duplicate = database.CreateContext();
-            duplicate.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, Claim = "reports-read", MenuId = menuId });
-            await Assert.ThrowsAsync<DbUpdateException>(() => duplicate.SaveChangesAsync());
+            await using NexoraDbContext invalidScope = database.CreateContext();
+            invalidScope.UserClaimBlacklist.Add(new UserClaimBlacklist { Claim = "reports-read", MenuId = menuId });
+            await Assert.ThrowsAsync<DbUpdateException>(() => invalidScope.SaveChangesAsync());
         }
+        Assert.False(await context.UserClaimBlacklist.AnyAsync());
     }
 
     [Fact]
@@ -2933,25 +2768,21 @@ public class RoleClaimServiceTests
 
     private static async Task<(Menu Alpha, Menu Beta)> AddPermissionMenus(NexoraDbContext context)
     {
-        await AddPermissionsAsync(context, "reports-read", "reports-export");
-        List<Permission> permissions = await context.Permissions.ToListAsync();
-        Permission read = permissions.Single(x => x.ClaimValue == "reports-read");
-        Permission export = permissions.Single(x => x.ClaimValue == "reports-export");
+        long platformId = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Menu alpha = new() { Name = "Alpha" };
         Menu beta = new() { Name = "Beta" };
         context.Menus.AddRange(alpha, beta);
         context.MenuClaims.AddRange(
-            new MenuClaim { MenuId = alpha.Id, RoleTypeId = read.RoleTypeId, ClaimValue = read.ClaimValue },
-            new MenuClaim { MenuId = beta.Id, RoleTypeId = read.RoleTypeId, ClaimValue = read.ClaimValue },
-            new MenuClaim { MenuId = alpha.Id, RoleTypeId = export.RoleTypeId, ClaimValue = export.ClaimValue });
+            new MenuClaim { MenuId = alpha.Id, RoleTypeId = platformId, ClaimValue = "reports-read" },
+            new MenuClaim { MenuId = beta.Id, RoleTypeId = platformId, ClaimValue = "reports-read" },
+            new MenuClaim { MenuId = alpha.Id, RoleTypeId = platformId, ClaimValue = "reports-export" });
         await context.SaveChangesAsync();
         return (alpha, beta);
     }
 
     private static MenuClaimsRequest SelectMenu(Menu menu, params string[] claims) => new() { MenuId = menu.Id, Claims = [.. claims] };
 
-    private static UserMenuClaims SelectUserMenu(Menu menu, params (string Claim, bool BlackListed)[] claims) =>
-        new() { MenuId = menu.Id, Claims = claims.Select(x => new UserMenuClaim { Claim = x.Claim, BlackListed = x.BlackListed }).ToArray() };
+    private static MenuClaimRequest SelectUserMenu(Menu menu, params string[] claims) => new() { MenuId = menu.Id, Claims = [.. claims] };
 
     private sealed class RejectPermissionCommit : DbTransactionInterceptor
     {
@@ -2961,9 +2792,21 @@ public class RoleClaimServiceTests
 
     private static ServiceProvider CreateProvider(SqliteTestDatabase database, Action<IServiceCollection>? configure = null)
     {
+        using NexoraDbContext setup = database.CreateContext();
+        const string callerName = "role-service-test-caller";
+        ApplicationUser? caller = setup.Users.SingleOrDefault(x => x.UserName == callerName);
+        if (caller is null)
+        {
+            long staffTypeId = setup.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).Single();
+            caller = new ApplicationUser { UserName = callerName, UserTypeId = staffTypeId };
+            setup.Users.Add(caller);
+            setup.SaveChanges();
+        }
+
         IConfiguration configuration = new ConfigurationBuilder().Build();
         IServiceCollection services = new ServiceCollection().AddSingleton(configuration).AddLogging().AddNexoraData()
-            .AddSharedServices(configuration).AddApplicationCaching(configuration).AddScoped<NexoraDbContext>(_ => database.CreateContext());
+            .AddSharedServices(configuration).AddApplicationCaching(configuration).AddScoped<NexoraDbContext>(_ => database.CreateContext())
+            .AddSingleton<IHttpContextAccessor>(new AuthenticatedTestRequest(caller));
         configure?.Invoke(services);
         return services.BuildServiceProvider(validateScopes: true);
     }
@@ -2981,7 +2824,13 @@ public class RoleClaimServiceTests
     }
 
 
-    private static ChangeUserRoleRequest ChangeRole(string userId, string newRoleId) => new() { UserId = userId, NewRoleId = newRoleId };
+    private static RemoveUserFromRoleRequest Replacement(string userId, string roleId, string newRoleId) => new() { UserId = userId, RoleId = roleId, NewRoleId = newRoleId };
+
+    private static async Task AddPlatformAssignment(NexoraDbContext context, ApplicationUser user, string roleId)
+    {
+        context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = roleId });
+        await context.SaveChangesAsync();
+    }
 
     private static async Task<ApplicationUser> CreateUserAsync(NexoraDbContext context, UserManager<ApplicationUser> users, string name, string type)
     {
@@ -2998,7 +2847,8 @@ public class RoleClaimServiceTests
     {
         long platformId = await context.RoleTypes.Where(type => type.Code == SeedingConstants.RoleTypes.PlatformCode)
             .Select(type => type.Id).SingleAsync();
-        context.Permissions.AddRange(codes.Select(code => new Permission { ClaimValue = code, Name = code, RoleTypeId = platformId }));
+        Menu catalogue = new() { Name = "Permission catalogue" };
+        context.MenuClaims.AddRange(codes.Select(code => new MenuClaim { Menu = catalogue, ClaimValue = code, RoleTypeId = platformId }));
         await context.SaveChangesAsync();
     }
 
@@ -3016,16 +2866,6 @@ public class RoleClaimServiceTests
             Assert.Null(exception);
             Events.Add((logLevel, formatter(state, exception)));
         }
-    }
-
-    private sealed class RejectSecondUserUpdate : IUserValidator<ApplicationUser>
-    {
-        private int _calls;
-
-        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user) =>
-            Task.FromResult(++_calls == 2 ? IdentityResult.Failed(
-                new IdentityError { Code = nameof(IdentityErrorDescriber.InvalidUserName) })
-                : IdentityResult.Success);
     }
 
     private sealed class RejectSecondUpdate : IRoleValidator<ApplicationRole>

@@ -65,14 +65,6 @@ public sealed class MenuController : BaseController
         return result.ToActionResult(HttpContext);
     }
 
-    [HttpPost("get-menu-items", Name = "get-menu-items")]
-    [ApiDocumentation(MenuDocumentationKeys.GetMenuItems)]
-    public async Task<IActionResult> GetMenuItems([FromBody] MenuItemsRequest request)
-    {
-        Result<IEnumerable<string>> result = await _menuService.GetMenuItems(request.Claims);
-        return result.ToActionResult(HttpContext);
-    }
-
     [Authorize(Policy = "Authorization")]
     [AuthorizationScope(AuthorizationScope.Platform)]
     [HttpDelete("delete-menu", Name = "delete-menu")]

@@ -1,9 +1,5 @@
-using System.Data;
-using System.Data.Common;
 using AutoMapper;
 using Microsoft.AspNetCore.DataProtection;
-using System.Security.Cryptography;
-using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
@@ -11,8 +7,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
 using Nexora.Caching.Interfaces;
-using Nexora.Data.Pagination;
 using Nexora.Data.Interfaces;
+using Nexora.Data.Pagination;
 using Nexora.Models.Configurations;
 using Nexora.Models.Constants;
 using Nexora.Models.Dtos.Requests;
@@ -20,12 +16,19 @@ using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Entities.Identity;
 using Nexora.Models.Entities.Menus;
 using Nexora.Models.Entities.SubscriptionManagement;
+using Nexora.Models.Exceptions;
 using Nexora.Models.Interfaces;
 using Nexora.Models.Pagination;
 using Nexora.Models.Results;
 using Shared.Application.Caching.Tags;
+using Shared.Application.Extensions;
 using Shared.Application.Interfaces;
+using StackExchange.Redis;
 using Swashbuckle.AspNetCore.Swagger;
+using System.Data;
+using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace Shared.Application.Services;
 
@@ -41,8 +44,6 @@ public class RoleClaimService : IRoleClaimService
     private readonly IRepository<Menu> _menuRepo;
     private readonly IRepository<ApplicationRoleClaim> _roleClaimRepo;
     private readonly IRepository<UserClaimBlacklist> _userClaimBlacklistRepo;
-    private readonly IRepository<OrganisationRoleClaim> _organisationRolePermissionRepo;
-    private readonly IRepository<OrganisationUserClaim> _organisationUserPermissionRepo;
     private readonly IRepository<OrganisationMembership> _membershipRepo;
     private readonly IDataProtector _roleCursorProtector;
     private readonly IServiceFactory _serviceFactory;
@@ -65,13 +66,21 @@ public class RoleClaimService : IRoleClaimService
         _organisationRepo = _unitOfWork.GetRepository<Organisation>();
         _menuRepo = _unitOfWork.GetRepository<Menu>();
         _roleClaimRepo = _unitOfWork.GetRepository<ApplicationRoleClaim>();
-        _organisationRolePermissionRepo = _unitOfWork.GetRepository<OrganisationRoleClaim>();
-        _organisationUserPermissionRepo = _unitOfWork.GetRepository<OrganisationUserClaim>();
         _membershipRepo = _unitOfWork.GetRepository<OrganisationMembership>();
         _logger = serviceFactory.GetService<ILogger<RoleClaimService>>();
         _cacheService = serviceFactory.GetService<ICacheService>();
         _serviceFactory = serviceFactory;
         _roleCursorProtector = serviceFactory.GetService<IDataProtectionProvider>().CreateProtector("RoleClaimService.RoleCursor.v1");
+    }
+
+    public async Task ValidateRoleById(string roleId)
+    {
+        if (string.IsNullOrWhiteSpace(roleId))
+            throw new InvalidDataException("Role ID cannot be empty.");
+
+        ApplicationRole? role = await _roleManager.FindByIdAsync(roleId);
+        if (role == null)
+            throw new NotFoundException($"Role with ID {roleId} does not exist.");
     }
 
     public Task<Result<List<RouteNameResponse>>> GetRouteNames()
@@ -850,6 +859,9 @@ public class RoleClaimService : IRoleClaimService
 
     public async Task<Result<bool>> AddUserToRole(AddUserToRoleRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         return await WithRoleWriteLock(request.RoleId, async () =>
         {
             ApplicationUser? user = await _userManager.FindByIdAsync(request.UserId.ToLowerInvariant());
@@ -865,7 +877,7 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.NotFound("The role does not exist.");
             }
 
-            if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
+            if (role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
             {
                 if (string.IsNullOrWhiteSpace(request.OrganisationId))
                 {
@@ -884,8 +896,13 @@ public class RoleClaimService : IRoleClaimService
                 {
                     OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.OrganisationId == organisationId && x.UserId == user.Id,
                         orderBy: query => query.OrderByDescending(x => x.Active).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id),
+                        tracking: true);
+
+                    ApplicationUserRole? userRole = membership is null ? null : await _userRoleRepo.GetSingleByAsync(
+                        x => x.UserId == user.Id && x.OrganisationMembershipId == membership.Id,
                         include: query => query.Include(x => x.Role), tracking: true);
-                    if (membership is { Active: true } && membership.RoleId == role.Id)
+
+                    if (membership is { Active: true } && userRole is { Active: true } && userRole.RoleId == role.Id)
                     {
                         return Result<bool>.Success(true);
                     }
@@ -895,8 +912,10 @@ public class RoleClaimService : IRoleClaimService
                         return Result<bool>.Conflict("The role and its role type must both be active.");
                     }
 
-                    bool replacingOwner = membership is { Active: true } && membership.Role.Code == SeedingConstants.Roles.OwnerCode && role.Code != SeedingConstants.Roles.OwnerCode;
-                    if (replacingOwner && !_unitOfWork.HasActiveTransaction)
+                    bool replacingOwner = membership is { Active: true } && userRole is { Active: true }
+                        && userRole.Role.Code == AppConstants.Roles.OwnerCode && role.Code != AppConstants.Roles.OwnerCode;
+
+                    if ((replacingOwner || membership is null || !membership.Active || userRole is null) && !_unitOfWork.HasActiveTransaction)
                     {
                         return await AssignWithinTransaction(AssignMembership);
                     }
@@ -908,13 +927,35 @@ public class RoleClaimService : IRoleClaimService
 
                     if (membership is null)
                     {
-                        await _membershipRepo.AddAsync(new OrganisationMembership { OrganisationId = organisationId, UserId = user.Id, RoleId = role.Id });
+                        membership = new OrganisationMembership
+                        {
+                            OrganisationId = organisationId,
+                            UserId = user.Id
+                        };
+
+                        await _membershipRepo.AddAsync(membership);
                     }
                     else
                     {
-                        membership.RoleId = role.Id;
                         membership.Active = true;
                         await _membershipRepo.UpdateAsync(membership);
+                    }
+
+                    if (userRole is null)
+                    {
+                        await _userRoleRepo.AddAsync(new ApplicationUserRole
+                        {
+                            UserId = user.Id,
+                            RoleId = role.Id,
+                            OrganisationMembershipId = membership.Id,
+                            Active = true
+                        });
+                    }
+                    else
+                    {
+                        userRole.RoleId = role.Id;
+                        userRole.Active = true;
+                        await _userRoleRepo.UpdateAsync(userRole);
                     }
 
                     _logger.LogInformation("Saved organisation role {RoleId} for user {UserId} in organisation {OrganisationId}.", role.Id, user.Id, organisationId);
@@ -922,8 +963,7 @@ public class RoleClaimService : IRoleClaimService
                 }
             }
 
-
-            if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
+            if (role.RoleType.Code != AppConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
             {
                 return Result<bool>.ValidationError("Platform assignments require a platform role without an organisation ID.");
             }
@@ -933,7 +973,10 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.Conflict("The role has no name for Identity assignment.");
             }
 
-            if (await _userManager.IsInRoleAsync(user, role.Name))
+            ApplicationUserRole? platformRole = await _userRoleRepo.GetSingleByAsync(
+                x => x.UserId == user.Id && x.OrganisationMembershipId == null, tracking: true);
+
+            if (platformRole is { Active: true } && platformRole.RoleId == role.Id)
             {
                 return Result<bool>.Success(true);
             }
@@ -943,20 +986,31 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.Conflict("The role and its role type must both be active.");
             }
 
-            IdentityResult assignment = await _userManager.AddToRoleAsync(user, role.Name);
-            if (!assignment.Succeeded)
+            if (platformRole is not null && platformRole.RoleId != role.Id)
             {
-                if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.UserAlreadyInRole)))
-                {
-                    return Result<bool>.Success(true);
-                }
+                return Result<bool>.Conflict("The user already has an assigned platform role.");
+            }
 
-                if (assignment.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
+            try
+            {
+                if (platformRole is null)
                 {
-                    return Result<bool>.Conflict("The user changed during role assignment.");
+                    await _userRoleRepo.AddAsync(new ApplicationUserRole
+                    {
+                        UserId = user.Id,
+                        RoleId = role.Id,
+                        Active = true
+                    });
                 }
-
-                return Result<bool>.ValidationError("Role assignment failed.", new Dictionary<string, string[]> { ["Role"] = assignment.Errors.Select(x => x.Description).ToArray() });
+                else
+                {
+                    platformRole.Active = true;
+                    await _userRoleRepo.UpdateAsync(platformRole);
+                }
+            }
+            catch (DbUpdateException)
+            {
+                return Result<bool>.Conflict("The role assignment could not be saved.");
             }
 
             _logger.LogInformation("Saved assignment of role {RoleId} to user {UserId}.", role.Id, user.Id);
@@ -964,9 +1018,11 @@ public class RoleClaimService : IRoleClaimService
         });
     }
 
-
     public async Task<Result<AddUsersToRoleResponse>> AddUsersToRole(AddUsersToRoleRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<AddUsersToRoleResponse>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         if (request.UserIds is not { Count: > 0 })
         {
             return Result<AddUsersToRoleResponse>.ValidationError("At least one user ID is required.");
@@ -981,12 +1037,12 @@ public class RoleClaimService : IRoleClaimService
                 return Result<AddUsersToRoleResponse>.NotFound("The role does not exist.");
             }
 
-            if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
+            if (role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
             {
                 return await AddOrganisationRoles(request, role);
             }
 
-            if (role.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
+            if (role.RoleType.Code != AppConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
             {
                 return Result<AddUsersToRoleResponse>.ValidationError("Platform assignments require a platform role without an organisation ID.");
             }
@@ -999,11 +1055,13 @@ public class RoleClaimService : IRoleClaimService
             string[] userIds = request.UserIds.Select(x => x.ToLowerInvariant()).Distinct().ToArray();
             List<string> foundUserIds = await _userManager.Users.Where(x => userIds.Contains(x.Id)).Select(x => x.Id).ToListAsync();
             Dictionary<string, string> storedUserIds = foundUserIds.ToDictionary(x => x, StringComparer.OrdinalIgnoreCase);
-            IQueryable<ApplicationUserRole> existingAssignments = _userRoleRepo.GetQueryable(x => x.RoleId == role.Id && userIds.Contains(x.UserId));
-            HashSet<string> assignedUserIds = new(await existingAssignments.Select(x => x.UserId).ToListAsync(), StringComparer.OrdinalIgnoreCase);
+
+            List<ApplicationUserRole> existingAssignments = await _userRoleRepo.GetQueryable(
+                x => userIds.Contains(x.UserId) && x.OrganisationMembershipId == null, tracking: true).ToListAsync();
 
             HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
             List<ApplicationUserRole> newAssignments = [];
+            List<ApplicationUserRole> assignmentsToUpdate = [];
             List<string> alreadyAssignedUserIds = [];
             List<SkippedUserResponse> skipped = [];
 
@@ -1022,16 +1080,30 @@ public class RoleClaimService : IRoleClaimService
                     continue;
                 }
 
-                if (assignedUserIds.Contains(storedUserId))
+                ApplicationUserRole? existingAssignment = existingAssignments.Where(x => x.UserId == storedUserId).SingleOrDefault();
+
+                if (existingAssignment is not null)
                 {
-                    alreadyAssignedUserIds.Add(storedUserId);
+                    if (existingAssignment.RoleId != role.Id)
+                    {
+                        skipped.Add(new SkippedUserResponse { UserId = storedUserId, Reason = "The user already has an assigned platform role." });
+                        continue;
+                    }
+
+                    if (existingAssignment.Active)
+                    {
+                        alreadyAssignedUserIds.Add(storedUserId);
+                        continue;
+                    }
+
+                    assignmentsToUpdate.Add(existingAssignment);
                     continue;
                 }
 
                 newAssignments.Add(new ApplicationUserRole { UserId = storedUserId, RoleId = role.Id, Active = true });
             }
 
-            if (newAssignments.Count > 0)
+            if (newAssignments.Count > 0 || assignmentsToUpdate.Count > 0)
             {
                 if (!role.Active || !role.RoleType.Active)
                 {
@@ -1040,7 +1112,20 @@ public class RoleClaimService : IRoleClaimService
 
                 try
                 {
-                    await _userRoleRepo.AddRangeAsync(newAssignments);
+                    foreach (ApplicationUserRole assignment in assignmentsToUpdate)
+                    {
+                        assignment.Active = true;
+                    }
+
+                    if (assignmentsToUpdate.Count > 0)
+                    {
+                        await _userRoleRepo.UpdateRangeAsync(assignmentsToUpdate);
+                    }
+
+                    if (newAssignments.Count > 0)
+                    {
+                        await _userRoleRepo.AddRangeAsync(newAssignments);
+                    }
                 }
                 catch (DbUpdateException)
                 {
@@ -1049,16 +1134,20 @@ public class RoleClaimService : IRoleClaimService
                 }
             }
 
-            List<string> addedUserIds = newAssignments.Select(x => x.UserId).ToList();
+            List<string> addedUserIds = newAssignments.Select(x => x.UserId)
+                .Concat(assignmentsToUpdate.Select(x => x.UserId)).ToList();
+
             _logger.LogInformation("Saved {AddedCount} assignments for role {RoleId}; {AlreadyAssignedCount} already existed and {SkippedCount} were skipped.",
                 addedUserIds.Count, role.Id, alreadyAssignedUserIds.Count, skipped.Count);
             return Result<AddUsersToRoleResponse>.Success(new AddUsersToRoleResponse { AddedUserIds = addedUserIds, AlreadyAssignedUserIds = alreadyAssignedUserIds, Skipped = skipped });
         });
     }
 
-
     public async Task<Result<bool>> RemoveUserFromRole(RemoveUserFromRoleRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         return await _unitOfWork.ExecuteWithStrategyAsync<Result<bool>>(async () =>
         {
             await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
@@ -1072,8 +1161,9 @@ public class RoleClaimService : IRoleClaimService
             string oldRoleId = request.RoleId.ToLowerInvariant();
             string newRoleId = request.NewRoleId.ToLowerInvariant();
             List<ApplicationRole> roles = await _roleRepo.GetByAsync(x => x.Id == oldRoleId || x.Id == newRoleId, include: query => query.Include(x => x.RoleType));
-            ApplicationRole? oldRole = roles.SingleOrDefault(x => string.Equals(x.Id, oldRoleId, StringComparison.OrdinalIgnoreCase));
-            ApplicationRole? newRole = roles.SingleOrDefault(x => string.Equals(x.Id, newRoleId, StringComparison.OrdinalIgnoreCase));
+            ApplicationRole? oldRole = roles.Where(x => x.Id == oldRoleId).SingleOrDefault();
+            ApplicationRole? newRole = roles.Where(x => x.Id == newRoleId).SingleOrDefault();
+
             if (oldRole is null || newRole is null)
             {
                 return Result<bool>.NotFound("The previous role or replacement role does not exist.");
@@ -1084,7 +1174,7 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.ValidationError("Both roles must belong to the same role type.");
             }
 
-            if (oldRole.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
+            if (oldRole.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
             {
                 if (string.IsNullOrWhiteSpace(request.OrganisationId))
                 {
@@ -1097,18 +1187,28 @@ public class RoleClaimService : IRoleClaimService
                     return Result<bool>.NotFound("The organisation does not exist.");
                 }
 
-                OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.OrganisationId == organisationId && x.UserId == user.Id && x.Active, tracking: true);
+                OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(
+                    x => x.OrganisationId == organisationId && x.UserId == user.Id && x.Active);
+
                 if (membership is null)
                 {
                     return Result<bool>.NotFound("The active organisation membership does not exist.");
                 }
 
-                if (membership.RoleId == newRole.Id)
+                ApplicationUserRole? userRole = await _userRoleRepo.GetSingleByAsync(
+                    x => x.UserId == user.Id && x.OrganisationMembershipId == membership.Id && x.Active, tracking: true);
+
+                if (userRole is null)
+                {
+                    return Result<bool>.Conflict("The membership does not have the previous role.");
+                }
+
+                if (userRole.RoleId == newRole.Id)
                 {
                     return Result<bool>.Success(true);
                 }
 
-                if (membership.RoleId != oldRole.Id)
+                if (userRole.RoleId != oldRole.Id)
                 {
                     return Result<bool>.Conflict("The membership does not have the previous role.");
                 }
@@ -1118,18 +1218,19 @@ public class RoleClaimService : IRoleClaimService
                     return Result<bool>.Conflict("The replacement role and its role type must both be active.");
                 }
 
-                if (oldRole.Code == SeedingConstants.Roles.OwnerCode && !await CanReplaceOwners(organisationId, 1))
+                if (oldRole.Code == AppConstants.Roles.OwnerCode && !await CanReplaceOwners(organisationId, 1))
                 {
                     return Result<bool>.Conflict("The organisation must retain an active Owner.");
                 }
 
-                membership.RoleId = newRole.Id;
-                await _membershipRepo.UpdateAsync(membership);
+                userRole.RoleId = newRole.Id;
+                await _userRoleRepo.UpdateAsync(userRole);
+
                 await transaction.CommitAsync();
                 return Result<bool>.Success(true);
             }
 
-            if (oldRole.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
+            if (oldRole.RoleType.Code != AppConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
             {
                 return Result<bool>.ValidationError("Platform replacement requires platform roles without an organisation ID.");
             }
@@ -1139,13 +1240,18 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.Conflict("Both roles must have a name for Identity assignment.");
             }
 
-            bool hasOldRole = await _userManager.IsInRoleAsync(user, oldRole.Name);
+            ApplicationUserRole? platformRole = await _userRoleRepo.GetSingleByAsync(
+                x => x.UserId == user.Id && x.OrganisationMembershipId == null, tracking: true);
+
+            bool hasOldRole = platformRole?.RoleId == oldRole.Id;
+
             if (oldRoleId == newRoleId)
             {
                 return hasOldRole ? Result<bool>.Success(true) : Result<bool>.Conflict("The user does not have the requested role.");
             }
 
-            bool hasNewRole = await _userManager.IsInRoleAsync(user, newRole.Name);
+            bool hasNewRole = platformRole?.RoleId == newRole.Id;
+
             if (!hasOldRole)
             {
                 return hasNewRole ? Result<bool>.Success(true) : Result<bool>.Conflict("The user has neither the previous role nor the replacement role.");
@@ -1156,20 +1262,20 @@ public class RoleClaimService : IRoleClaimService
                 return Result<bool>.Conflict("The replacement role and its role type must both be active.");
             }
 
-            IdentityResult replacement = await _userManager.RemoveFromRoleAsync(user, oldRole.Name);
-            if (replacement.Succeeded && !hasNewRole)
+            try
             {
-                replacement = await _userManager.AddToRoleAsync(user, newRole.Name);
+                platformRole!.RoleId = newRole.Id;
+                platformRole.Active = true;
+
+                await _userRoleRepo.UpdateAsync(platformRole);
             }
-
-            if (!replacement.Succeeded)
+            catch (DbUpdateConcurrencyException)
             {
-                if (replacement.Errors.Any(x => x.Code == nameof(IdentityErrorDescriber.ConcurrencyFailure)))
-                {
-                    return Result<bool>.Conflict("The user changed during role replacement.");
-                }
-
-                return Result<bool>.ValidationError("Role replacement failed.", new Dictionary<string, string[]> { ["Role"] = replacement.Errors.Select(x => x.Description).ToArray() });
+                return Result<bool>.Conflict("The user changed during role replacement.");
+            }
+            catch (DbUpdateException)
+            {
+                return Result<bool>.ValidationError("Role replacement failed.");
             }
 
             await transaction.CommitAsync();
@@ -1178,9 +1284,11 @@ public class RoleClaimService : IRoleClaimService
         });
     }
 
-
     public async Task<Result<RemoveUsersFromRoleResponse>> RemoveUsersFromRole(RemoveUsersFromRoleRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<RemoveUsersFromRoleResponse>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         if (request.UserIds is not { Count: > 0 })
         {
             return Result<RemoveUsersFromRoleResponse>.ValidationError("At least one user ID is required.");
@@ -1198,8 +1306,9 @@ public class RoleClaimService : IRoleClaimService
             await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
 
             List<ApplicationRole> roles = await _roleRepo.GetByAsync(x => x.Id == oldRoleId || x.Id == newRoleId, include: query => query.Include(x => x.RoleType));
-            ApplicationRole? oldRole = roles.SingleOrDefault(x => string.Equals(x.Id, oldRoleId, StringComparison.OrdinalIgnoreCase));
-            ApplicationRole? newRole = roles.SingleOrDefault(x => string.Equals(x.Id, newRoleId, StringComparison.OrdinalIgnoreCase));
+            ApplicationRole? oldRole = roles.Where(x => x.Id == oldRoleId).SingleOrDefault();
+            ApplicationRole? newRole = roles.Where(x => x.Id == newRoleId).SingleOrDefault();
+
             if (oldRole is null || newRole is null)
             {
                 return Result<RemoveUsersFromRoleResponse>.NotFound("The previous role or replacement role does not exist.");
@@ -1214,7 +1323,7 @@ public class RoleClaimService : IRoleClaimService
                 return Result<RemoveUsersFromRoleResponse>.ValidationError("Both roles must belong to the same role type.");
             }
 
-            if (oldRole.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
+            if (oldRole.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
             {
                 Result<RemoveUsersFromRoleResponse> result = await ReplaceOrganisationRoles(request, oldRole, newRole, storedUserIds);
                 if (result.Value is { UpdatedCount: > 0 })
@@ -1225,20 +1334,19 @@ public class RoleClaimService : IRoleClaimService
                 return result;
             }
 
-            if (oldRole.RoleType.Code != SeedingConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
+            if (oldRole.RoleType.Code != AppConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
             {
                 return Result<RemoveUsersFromRoleResponse>.ValidationError("Platform replacement requires platform roles without an organisation ID.");
             }
 
-            IQueryable<ApplicationUserRole> existingAssignments = _userRoleRepo.GetQueryable(x => userIds.Contains(x.UserId) && (x.RoleId == oldRole.Id || x.RoleId == newRole.Id));
-            List<(string UserId, string RoleId)> assignments = await existingAssignments.Select(x => new ValueTuple<string, string>(x.UserId, x.RoleId)).ToListAsync();
-            HashSet<string> previousUserIds = new(assignments.Where(x => string.Equals(x.RoleId, oldRole.Id, StringComparison.OrdinalIgnoreCase)).Select(x => x.UserId), StringComparer.OrdinalIgnoreCase);
-            HashSet<string> replacementUserIds = new(assignments.Where(x => string.Equals(x.RoleId, newRole.Id, StringComparison.OrdinalIgnoreCase)).Select(x => x.UserId), StringComparer.OrdinalIgnoreCase);
+            List<ApplicationUserRole> existingAssignments = await _userRoleRepo.GetQueryable(
+                x => userIds.Contains(x.UserId) && x.RoleId == oldRole.Id
+                && x.OrganisationMembershipId == null, tracking: true).ToListAsync();
 
             HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
-            List<string> updatedUserIds = [];
-            List<ApplicationUserRole> assignmentsToAdd = [];
+            List<ApplicationUserRole> assignmentsToUpdate = [];
             List<SkippedUserResponse> skipped = [];
+
             foreach (string userId in request.UserIds)
             {
                 bool duplicateUserId = !processedUserIds.Add(userId);
@@ -1254,39 +1362,43 @@ public class RoleClaimService : IRoleClaimService
                     continue;
                 }
 
-                if (!previousUserIds.Contains(storedUserId))
+                ApplicationUserRole? userRole = existingAssignments.Where(x => x.UserId == storedUserId).SingleOrDefault();
+
+                if (userRole is null)
                 {
                     skipped.Add(new SkippedUserResponse { UserId = userId, Reason = "The user does not have the previous role." });
                     continue;
                 }
 
-                updatedUserIds.Add(storedUserId);
-                if (!replacementUserIds.Contains(storedUserId))
-                {
-                    assignmentsToAdd.Add(new ApplicationUserRole { UserId = storedUserId, RoleId = newRole.Id, Active = true });
-                }
+                assignmentsToUpdate.Add(userRole);
             }
 
-            if (updatedUserIds.Count == 0)
+            if (assignmentsToUpdate.Count == 0)
             {
                 return Result<RemoveUsersFromRoleResponse>.Success(new RemoveUsersFromRoleResponse { Skipped = skipped });
             }
 
-            if (assignmentsToAdd.Count > 0 && (!newRole.Active || !newRole.RoleType.Active))
+            if (!newRole.Active || !newRole.RoleType.Active)
             {
                 return Result<RemoveUsersFromRoleResponse>.Conflict("The replacement role and its role type must both be active.");
             }
 
-            int removedCount = await _userRoleRepo.DeleteRangeAsync(x => x.RoleId == oldRole.Id && updatedUserIds.Contains(x.UserId));
-            if (removedCount != updatedUserIds.Count)
+            foreach (ApplicationUserRole userRole in assignmentsToUpdate)
+            {
+                userRole.RoleId = newRole.Id;
+                userRole.Active = true;
+            }
+
+            try
+            {
+                await _userRoleRepo.UpdateRangeAsync(assignmentsToUpdate);
+            }
+            catch (DbUpdateConcurrencyException)
             {
                 return Result<RemoveUsersFromRoleResponse>.Conflict("One or more previous role assignments changed during replacement.");
             }
 
-            if (assignmentsToAdd.Count > 0)
-            {
-                await _userRoleRepo.AddRangeAsync(assignmentsToAdd);
-            }
+            List<string> updatedUserIds = assignmentsToUpdate.Select(x => x.UserId).ToList();
 
             await transaction.CommitAsync();
             _logger.LogInformation("Replaced role {OldRoleId} with role {NewRoleId} for {UpdatedCount} users and skipped {SkippedCount}.",
@@ -1295,7 +1407,6 @@ public class RoleClaimService : IRoleClaimService
             return Result<RemoveUsersFromRoleResponse>.Success(new RemoveUsersFromRoleResponse { UpdatedUserIds = updatedUserIds, Skipped = skipped });
         });
     }
-
 
     public async Task<Result<RoleResponse>> GetRoleByUserId(UserRequest request)
     {
@@ -1421,41 +1532,6 @@ public class RoleClaimService : IRoleClaimService
 
     private sealed record RoleCursor(string Sort, bool Descending, bool? Active, long? RoleTypeId, string? Search, string Value, string Id);
 
-    private IQueryable<RoleResponse> QueryRoles(bool? activeFilter, long? roleTypeFilter, string? search)
-    {
-        IQueryable<ApplicationRole> roles = _roleRepo.GetQueryable();
-        if (activeFilter is bool active)
-        {
-            roles = roles.Where(x => x.Active == active);
-        }
-
-        if (roleTypeFilter is long roleTypeId)
-        {
-            roles = roles.Where(x => x.RoleTypeId == roleTypeId);
-        }
-
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            string searchTerm = search.Trim();
-            roles = roles.Where(x => x.Name != null && x.Name.Contains(searchTerm));
-        }
-
-        return roles.Select(x => new RoleResponse
-        {
-            Id = x.Id,
-            Name = x.Name ?? string.Empty,
-            Code = x.Code,
-            Description = x.Description,
-            RoleTypeId = x.RoleTypeId,
-            RoleTypeCode = x.RoleType.Code,
-            Active = x.Active,
-            IsSystemDefined = x.IsSystemDefined,
-            ClaimCount = x.RoleClaims.LongCount(),
-            UserCount = x.UserRoles.LongCount()
-        });
-    }
-
     public async Task<Result<List<RoleResponse>>> GetRoles()
     {
         IQueryable<RoleResponse> roles = _roleRepo.GetQueryable().Select(x => new RoleResponse
@@ -1473,76 +1549,101 @@ public class RoleClaimService : IRoleClaimService
         });
 
         List<RoleResponse> responses = await roles.OrderBy(x => x.Name).ToListAsync();
+
         return Result<List<RoleResponse>>.Success(responses);
     }
 
-
     public async Task<Result<List<MenuClaimsResponse>>> GetRoleClaims(RoleIdRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<List<MenuClaimsResponse>>.Forbidden("You cannot access the requested resource.");
+
         string roleId = request.RoleId.ToLowerInvariant();
 
-        ApplicationRole? role = await _roleRepo.GetQueryable(x => x.Id == roleId).Include(x => x.RoleType)
-            .Include(x => x.RoleClaims.Where(claim => claim.Active && claim.ClaimType == SeedingConstants.Administration.ClaimType && claim.ClaimValue != null)).SingleOrDefaultAsync();
+        ApplicationRole? role = await _roleRepo.GetQueryable(x => x.Id == roleId)
+            .Include(x => x.RoleType).SingleOrDefaultAsync();
+
         if (role is null || !role.Active || !role.RoleType.Active)
         {
             return Result<List<MenuClaimsResponse>>.NotFound("The active role does not exist.");
         }
 
-        ILookup<string, string?>? platformClaims = null;
+        string? organisationId = null;
 
-        IQueryable<MenuClaim> menuClaims = _menuRepo.GetQueryable(x => x.Active).SelectMany(x => x.MenuClaims)
-            .Where(x => x.Active && x.RoleTypeId == role.RoleTypeId);
-
-        if (role.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
+        if (role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
         {
-            if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
+            if (request.OrganisationId is not null)
             {
-                return Result<List<MenuClaimsResponse>>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
-            }
+                if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
+                {
+                    return Result<List<MenuClaimsResponse>>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+                }
 
-            string organisationId = organisationKey.ToString();
-            if (!await _organisationRepo.GetQueryable(x => x.Id == organisationId && x.Active).AnyAsync())
-            {
-                return Result<List<MenuClaimsResponse>>.NotFound("The active organisation does not exist.");
-            }
+                organisationId = organisationKey.ToString();
 
-            IQueryable<string> grantedClaims = _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId && x.RoleId == roleId
-                && x.Active && x.Permission.Active && x.Permission.RoleTypeId == role.RoleTypeId).Select(x => x.Permission.ClaimValue);
-            menuClaims = menuClaims.Where(x => grantedClaims.Contains(x.ClaimValue));
+                if (!await _organisationRepo.GetQueryable(x => x.Id == organisationId && x.Active).AnyAsync())
+                {
+                    return Result<List<MenuClaimsResponse>>.NotFound("The active organisation does not exist.");
+                }
+            }
         }
-        else if (role.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode && request.OrganisationId is null)
-        {
-            platformClaims = role.RoleClaims.ToLookup(x => x.ClaimValue!, x => x.MenuId, StringComparer.OrdinalIgnoreCase);
-            string[] claimValues = platformClaims.Select(x => x.Key).ToArray();
-            if (claimValues.Length == 0)
-            {
-                return Result<List<MenuClaimsResponse>>.Success([]);
-            }
-
-            menuClaims = menuClaims.Where(x => claimValues.Contains(x.ClaimValue));
-        }
-        else
+        else if (role.RoleType.Code != AppConstants.RoleTypes.PlatformCode || request.OrganisationId is not null)
         {
             return Result<List<MenuClaimsResponse>>.ValidationError("Platform role claims require a Platform role without an organisation.");
         }
 
-        List<(string MenuId, string Menu, string Claim)> claims = await menuClaims
-            .OrderBy(x => x.Menu.OrderId).ThenBy(x => x.MenuId).ThenBy(x => x.ClaimValue)
-            .Select(x => new ValueTuple<string, string, string>(x.MenuId, x.Menu.Name, x.ClaimValue)).ToListAsync();
+        List<ApplicationRoleClaim> roleClaims = await _roleClaimRepo.GetQueryable(x => x.RoleId == roleId && x.Active)
+            .ToListAsync();
 
-        List<MenuClaimsResponse> menus = claims.Where(x => platformClaims is null || platformClaims[x.Claim].Any(menuId => menuId == null || menuId == x.MenuId))
-            .GroupBy(x => (x.MenuId, x.Menu)).Select(x => new MenuClaimsResponse
+        if (roleClaims.Count == 0)
         {
-            MenuId = x.Key.MenuId,
-            Menu = x.Key.Menu,
-            Claims = x.Select(claim => claim.Claim).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-        }).ToList();
+            return Result<List<MenuClaimsResponse>>.Success([]);
+        }
 
-        return Result<List<MenuClaimsResponse>>.Success(menus);
+        List<string> blacklistedClaims = [];
+
+        if (organisationId != null)
+        {
+            blacklistedClaims = await _userClaimBlacklistRepo.GetQueryable(x => x.UserId == null
+                && x.OrganisationId == organisationId && (x.RoleId == roleId || x.RoleId == null))
+                .Select(x => x.Claim)
+                .Distinct()
+                .ToListAsync();
+        }
+
+        List<ApplicationRoleClaim> effectiveRoleClaims = roleClaims
+            .Where(x => !blacklistedClaims.Contains(x.ClaimValue!, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+
+        string[] effectiveClaimValues = effectiveRoleClaims.Select(x => x.ClaimValue!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        List<(string MenuId, string Menu, string Claim)> activeMenuClaims = await _menuRepo.GetQueryable(x => x.Active)
+            .SelectMany(x => x.MenuClaims)
+            .Where(x => x.Active && x.RoleTypeId == role.RoleTypeId && effectiveClaimValues.Contains(x.ClaimValue))
+            .OrderBy(x => x.Menu.OrderId).ThenBy(x => x.MenuId).ThenBy(x => x.ClaimValue)
+            .Select(x => new ValueTuple<string, string, string>(x.MenuId, x.Menu.Name, x.ClaimValue))
+            .ToListAsync();
+
+        List<MenuClaimsResponse> response = activeMenuClaims
+            .Where(x => effectiveRoleClaims.Any(claim => claim.ClaimValue == x.Claim
+                && (claim.MenuId == null || claim.MenuId == x.MenuId)))
+            .GroupBy(x => (x.MenuId, x.Menu))
+            .Select(x => new MenuClaimsResponse
+            {
+                MenuId = x.Key.MenuId,
+                Menu = x.Key.Menu,
+                Claims = x.Select(claim => claim.Claim).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            }).ToList();
+
+        return Result<List<MenuClaimsResponse>>.Success(response);
     }
 
     public async Task<Result<List<string>>> GetUserClaims(GetUserClaimsRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<List<string>>.Forbidden("You are not authorised to access the specified organisation.");
+
         if (!Guid.TryParseExact(request.UserId, "D", out Guid userKey))
         {
             return Result<List<string>>.ValidationError("Provide a user ID in hyphenated GUID format.");
@@ -1570,94 +1671,292 @@ public class RoleClaimService : IRoleClaimService
             return Result<List<string>>.ValidationError("The role type is inactive.");
         }
 
-        if (roleType.Code == SeedingConstants.RoleTypes.PlatformCode)
+        string? organisationMembershipId = null;
+
+        if (roleType.Code == AppConstants.RoleTypes.OrganisationCode)
+        {
+            if (string.IsNullOrWhiteSpace(request.OrganisationId))
+            {
+                return Result<List<string>>.ValidationError("An organisation ID is required for Organisation users.");
+            }
+
+            if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
+            {
+                return Result<List<string>>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+            }
+
+            string organisationId = organisationKey.ToString();
+
+            Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
+            if (organisation is null)
+            {
+                return Result<List<string>>.NotFound("The organisation does not exist.");
+            }
+
+            if (!organisation.Active)
+            {
+                return Result<List<string>>.ValidationError("The organisation is inactive.");
+            }
+
+            OrganisationMembership? organisationMembership = await _membershipRepo.GetQueryable(x => x.OrganisationId == organisationId && x.UserId == user.Id)
+                .OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
+
+            if (organisationMembership is null)
+            {
+                return Result<List<string>>.NotFound("The user does not have a membership in the specified organisation.");
+            }
+
+            if (!organisationMembership.Active)
+            {
+                return Result<List<string>>.ValidationError("The organisation membership is inactive.");
+            }
+
+            organisationMembershipId = organisationMembership.Id;
+        }
+        else if (roleType.Code == AppConstants.RoleTypes.PlatformCode)
         {
             if (request.OrganisationId is not null)
             {
                 return Result<List<string>>.ValidationError("An organisation ID cannot be supplied for Platform users.");
             }
-
-            List<string> claims = await _unitOfWork.GetRepository<ApplicationUserClaim>().GetQueryable(x => x.UserId == user.Id
-                && x.Active && x.ClaimType == SeedingConstants.Administration.ClaimType && x.ClaimValue != null)
-                .Select(x => x.ClaimValue!).ToListAsync();
-
-            return Result<List<string>>.Success(claims.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
         }
-
-        if (roleType.Code != SeedingConstants.RoleTypes.OrganisationCode)
+        else
         {
             return Result<List<string>>.ValidationError("The role type does not support direct user claims.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.OrganisationId))
-        {
-            return Result<List<string>>.ValidationError("An organisation ID is required for Organisation users.");
-        }
+        List<string> activeUserClaims = await _userClaimRepo.GetQueryable(x => x.UserId == user.Id && x.Active && x.OrganisationMembershipId == organisationMembershipId)
+            .Select(x => x.ClaimValue!).Distinct().ToListAsync();
 
-        if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
-        {
-            return Result<List<string>>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
-        }
-
-        string organisationId = organisationKey.ToString();
-        Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
-        if (organisation is null)
-        {
-            return Result<List<string>>.NotFound("The organisation does not exist.");
-        }
-
-        if (!organisation.Active)
-        {
-            return Result<List<string>>.ValidationError("The organisation is inactive.");
-        }
-
-        OrganisationMembership? membership = await _membershipRepo.GetQueryable(x => x.OrganisationId == organisationId && x.UserId == user.Id)
-            .OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
-        if (membership is null)
-        {
-            return Result<List<string>>.NotFound("The user does not have a membership in the specified organisation.");
-        }
-
-        if (!membership.Active)
-        {
-            return Result<List<string>>.ValidationError("The organisation membership is inactive.");
-        }
-
-        List<string> permissions = await _unitOfWork.GetRepository<OrganisationUserClaim>().GetQueryable(x => x.Active
-            && x.OrganisationMembershipId == membership.Id && x.OrganisationMembership.Active
-            && x.OrganisationMembership.OrganisationId == organisationId && x.OrganisationMembership.UserId == user.Id
-            && x.Permission.Active && x.Permission.RoleTypeId == roleType.Id)
-            .Select(x => x.Permission.ClaimValue).Distinct().ToListAsync();
-
-        return Result<List<string>>.Success(permissions);
+        return Result<List<string>>.Success(activeUserClaims);
     }
 
     public async Task<Result<bool>> UpdateRoleClaims(UpdateRoleClaimsRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(null, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        if (request.OrganisationId is not null)
+        {
+            return Result<bool>.ValidationError("An organisation ID cannot be supplied when updating role claims.");
+        }
+
         try
         {
             Result<bool> result = await _unitOfWork.ExecuteWithStrategyAsync(async () =>
             {
                 await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
-                Result<bool> staged = await StageRoleClaims(request);
-                if (!staged.IsSuccess)
+
+                if (!Guid.TryParseExact(request.RoleId, "D", out Guid roleKey))
                 {
-                    return staged;
+                    return Result<bool>.ValidationError("Provide a role ID in hyphenated GUID format.");
                 }
 
-                if (staged.Value)
+                string roleId = roleKey.ToString();
+
+                ApplicationRole? role = await _roleRepo.GetQueryable(x => x.Id == roleId).Include(x => x.RoleType).SingleOrDefaultAsync();
+                if (role is null)
+                {
+                    return Result<bool>.NotFound("The role does not exist.");
+                }
+
+                if (!role.Active)
+                {
+                    return Result<bool>.ValidationError("The role is inactive.");
+                }
+
+                if (!role.RoleType.Active)
+                {
+                    return Result<bool>.ValidationError("The role type is inactive.");
+                }
+
+                if (role.RoleTypeId != request.RoleTypeId)
+                {
+                    return Result<bool>.ValidationError("The specified role type does not match the role's assigned role type.");
+                }
+
+                if (role.RoleType.Code != AppConstants.RoleTypes.OrganisationCode
+                    && role.RoleType.Code != AppConstants.RoleTypes.PlatformCode)
+                {
+                    return Result<bool>.ValidationError("The role type does not support claim assignments.");
+                }
+
+                if (request.Menus is null)
+                {
+                    return Result<bool>.ValidationError("Provide a menu list.");
+                }
+
+                // Validate and consolidate the requested menus and claims.
+                List<MenuClaimsRequest> requestedMenus = [];
+
+                foreach (MenuClaimsRequest menu in request.Menus)
+                {
+                    if (menu is null || !Guid.TryParseExact(menu.MenuId, "D", out Guid menuKey))
+                    {
+                        return Result<bool>.ValidationError("Provide a menu ID in hyphenated GUID format.");
+                    }
+
+                    if (menu.Claims is null)
+                    {
+                        return Result<bool>.ValidationError("Provide a claim list for each menu.");
+                    }
+
+                    string menuId = menuKey.ToString();
+
+                    MenuClaimsRequest? requestedMenu = requestedMenus.FirstOrDefault(x => x.MenuId == menuId);
+
+                    if (requestedMenu is null)
+                    {
+                        requestedMenu = new MenuClaimsRequest
+                        {
+                            MenuId = menuId
+                        };
+
+                        requestedMenus.Add(requestedMenu);
+                    }
+
+                    foreach (string claimValue in menu.Claims)
+                    {
+                        if (string.IsNullOrWhiteSpace(claimValue) || claimValue.Trim().Length > 128 || claimValue.Any(char.IsControl))
+                        {
+                            return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
+                        }
+
+                        string trimmedClaimValue = claimValue.Trim();
+
+                        if (!requestedMenu.Claims.Contains(trimmedClaimValue))
+                        {
+                            requestedMenu.Claims.Add(trimmedClaimValue);
+                        }
+                    }
+                }
+
+                List<string> requestedMenuIds = requestedMenus.Select(x => x.MenuId).ToList();
+
+                if (!requestedMenuIds.Any())
+                {
+                    await transaction.CommitAsync();
+
+                    return Result<bool>.Success(false);
+                }
+
+                List<string> requestedClaimValues = requestedMenus.SelectMany(x => x.Claims).Distinct().ToList();
+
+                List<Menu> menus = await _menuRepo.GetQueryable(x => requestedMenuIds.Contains(x.Id))
+                    .Include(x => x.MenuClaims.Where(claim => requestedClaimValues.Contains(claim.ClaimValue))).ToListAsync();
+
+                // Validate the selected menu claims.
+                List<MenuClaim> selectedMenuClaims = [];
+
+                foreach (MenuClaimsRequest requestedMenu in requestedMenus)
+                {
+                    Menu? menu = menus.SingleOrDefault(x => x.Id == requestedMenu.MenuId);
+
+                    if (menu is null)
+                    {
+                        return Result<bool>.NotFound($"The menu '{requestedMenu.MenuId}' does not exist.");
+                    }
+
+                    if (!menu.Active)
+                    {
+                        return Result<bool>.ValidationError($"The menu '{menu.Id}' is inactive.");
+                    }
+
+                    foreach (string claimValue in requestedMenu.Claims)
+                    {
+                        MenuClaim? menuClaim = menu.MenuClaims.SingleOrDefault(x => x.ClaimValue == claimValue
+                            && x.RoleTypeId == role.RoleTypeId);
+
+                        if (menuClaim is null)
+                        {
+                            return Result<bool>.ValidationError($"The claim '{claimValue}' is not associated with menu '{menu.Id}' for the specified role type.");
+                        }
+
+                        if (!menuClaim.Active)
+                        {
+                            return Result<bool>.ValidationError($"The menu claim '{claimValue}' is inactive.");
+                        }
+
+                        selectedMenuClaims.Add(menuClaim);
+                    }
+                }
+
+                if (!selectedMenuClaims.Any())
+                {
+                    await transaction.CommitAsync();
+
+                    return Result<bool>.Success(false);
+                }
+
+                List<string> selectedMenuIds = selectedMenuClaims.Select(x => x.MenuId).Distinct().ToList();
+
+                List<string> selectedClaimValues = selectedMenuClaims.Select(x => x.ClaimValue).Distinct().ToList();
+
+                // Retrieve existing role claims.
+                List<ApplicationRoleClaim> existingRoleClaims = await _roleClaimRepo.GetQueryable(x => x.RoleId == role.Id
+                    && (x.MenuId == null || selectedMenuIds.Contains(x.MenuId))
+                    && selectedClaimValues.Contains(x.ClaimValue!), tracking: true).ToListAsync();
+
+                List<ApplicationRoleClaim> roleClaimsToAdd = [];
+                List<ApplicationRoleClaim> roleClaimsToReactivate = [];
+
+                foreach (MenuClaim menuClaim in selectedMenuClaims)
+                {
+                    List<ApplicationRoleClaim> matchingRoleClaims = existingRoleClaims
+                        .Where(x => x.ClaimValue == menuClaim.ClaimValue && (x.MenuId == null || x.MenuId == menuClaim.MenuId)).ToList();
+
+                    if (matchingRoleClaims.Any(x => x.Active))
+                    {
+                        continue;
+                    }
+
+                    ApplicationRoleClaim? inactiveRoleClaim = matchingRoleClaims.FirstOrDefault(x => x.MenuId == menuClaim.MenuId && !x.Active);
+
+                    if (inactiveRoleClaim is not null)
+                    {
+                        roleClaimsToReactivate.Add(inactiveRoleClaim);
+
+                        continue;
+                    }
+
+                    roleClaimsToAdd.Add(new ApplicationRoleClaim
+                    {
+                        RoleId = role.Id,
+                        MenuId = menuClaim.MenuId,
+                        ClaimValue = menuClaim.ClaimValue,
+                        Active = true
+                    });
+                }
+
+                // Reactivate existing role claims.
+                foreach (ApplicationRoleClaim roleClaim in roleClaimsToReactivate)
+                {
+                    roleClaim.Active = true;
+                }
+
+                // Add new role claims.
+                if (roleClaimsToAdd.Any())
+                {
+                    _roleClaimRepo.AddRange(roleClaimsToAdd);
+                }
+
+                bool hasRoleClaimChanges = roleClaimsToAdd.Any() || roleClaimsToReactivate.Any();
+
+                if (hasRoleClaimChanges)
                 {
                     await _unitOfWork.SaveChangesAsync();
                 }
 
                 await transaction.CommitAsync();
-                return staged;
+
+                return Result<bool>.Success(hasRoleClaimChanges);
             });
 
             if (result.IsSuccess && result.Value)
             {
                 await _cacheService.RemoveByTag(CacheTags.Roles);
-                _logger.LogInformation("Updated claims for role {RoleId} in organisation {OrganisationId}.", request.RoleId, request.OrganisationId);
+
+                _logger.LogInformation("Updated claims for role {RoleId}.", request.RoleId);
             }
 
             return result.IsSuccess ? Result<bool>.Success(true) : result;
@@ -1694,6 +1993,9 @@ public class RoleClaimService : IRoleClaimService
 
     public async Task<Result<List<AllUserMenuClaimsResponse>>> GetAllClaims(UserRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<List<AllUserMenuClaimsResponse>>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         if (!Guid.TryParseExact(request.UserId, "D", out Guid userKey))
         {
             return Result<List<AllUserMenuClaimsResponse>>.ValidationError("Provide a user ID in hyphenated GUID format.");
@@ -1712,13 +2014,9 @@ public class RoleClaimService : IRoleClaimService
             return Result<List<AllUserMenuClaimsResponse>>.ValidationError("The user is inactive.");
         }
 
-        if (request.OrganisationId is not null && string.IsNullOrWhiteSpace(request.OrganisationId))
-        {
-            return Result<List<AllUserMenuClaimsResponse>>.ValidationError("Provide a valid organisation ID.");
-        }
-
         bool isOrganisation = request.OrganisationId is not null;
-        string roleTypeCode = isOrganisation ? SeedingConstants.RoleTypes.OrganisationCode : SeedingConstants.RoleTypes.PlatformCode;
+
+        string roleTypeCode = isOrganisation ? AppConstants.RoleTypes.OrganisationCode : AppConstants.RoleTypes.PlatformCode;
 
         RoleType? roleType = await _unitOfWork.GetRepository<RoleType>().GetQueryable(x => x.Code == roleTypeCode).SingleOrDefaultAsync();
         if (roleType is null)
@@ -1732,7 +2030,8 @@ public class RoleClaimService : IRoleClaimService
         }
 
         string? organisationId = null;
-        List<ClaimMenuResponse> allClaims = [];
+        string? organisationMembershipId = null;
+        string? roleId = null;
 
         if (isOrganisation)
         {
@@ -1754,119 +2053,91 @@ public class RoleClaimService : IRoleClaimService
                 return Result<List<AllUserMenuClaimsResponse>>.ValidationError("The organisation is inactive.");
             }
 
-            OrganisationMembership? membership = await _membershipRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId)
-                .Include(x => x.Role).OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
+            OrganisationMembership? organisationMembership = await _membershipRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId)
+                .OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
 
-            if (membership is null)
+            if (organisationMembership is null)
             {
                 return Result<List<AllUserMenuClaimsResponse>>.NotFound("The user does not have a membership in the specified organisation.");
             }
 
-            if (!membership.Active)
+            if (!organisationMembership.Active)
             {
                 return Result<List<AllUserMenuClaimsResponse>>.ValidationError("The organisation membership is inactive.");
             }
 
-            if (membership.Role is null)
+            ApplicationUserRole? userRole = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.OrganisationMembershipId == organisationMembership.Id)
+                .Include(x => x.Role).SingleOrDefaultAsync();
+
+            if (userRole is null || userRole.Role is null)
             {
                 return Result<List<AllUserMenuClaimsResponse>>.NotFound("The membership role does not exist.");
             }
 
-            if (!membership.Role.Active)
+            if (!userRole.Active || !userRole.Role.Active)
             {
                 return Result<List<AllUserMenuClaimsResponse>>.ValidationError("The membership role is inactive.");
             }
 
-            if (membership.Role.RoleTypeId != roleType.Id)
+            if (userRole.Role.RoleTypeId != roleType.Id)
             {
                 return Result<List<AllUserMenuClaimsResponse>>.ValidationError("The membership role does not belong to the Organisation role type.");
             }
 
-            List<string> roleClaims = await _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId
-                && x.RoleId == membership.RoleId && x.Active && x.Permission.Active && x.Permission.RoleTypeId == roleType.Id)
-                .Select(x => x.Permission.ClaimValue).ToListAsync();
-
-            List<string> userClaims = await _organisationUserPermissionRepo.GetQueryable(x => x.OrganisationMembershipId == membership.Id
-                && x.Active && x.Permission.Active && x.Permission.RoleTypeId == roleType.Id)
-                .Select(x => x.Permission.ClaimValue).ToListAsync();
-
-            allClaims = roleClaims.Concat(userClaims).Distinct(StringComparer.OrdinalIgnoreCase)
-                .Select(x => new ClaimMenuResponse { Claim = x, MenuId = null }).ToList();
+            organisationMembershipId = organisationMembership.Id;
+            roleId = userRole.RoleId;
         }
         else
         {
-            List<string> roleIds = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.Active && x.Role.Active
-                && x.Role.RoleTypeId == roleType.Id && x.Role.RoleType.Active).Select(x => x.RoleId).ToListAsync();
-
-            List<ClaimMenuResponse> roleClaims = await _roleClaimRepo.GetQueryable(x => roleIds.Contains(x.RoleId) && x.Active
-                && x.ClaimType == SeedingConstants.Administration.ClaimType && x.ClaimValue != null)
-                .Select(x => new ClaimMenuResponse
-                {
-                    MenuId = x.MenuId,
-                    Claim = x.ClaimValue!
-                }).ToListAsync();
-
-            List<ClaimMenuResponse> userClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId && x.Active
-                && x.ClaimType == SeedingConstants.Administration.ClaimType && x.ClaimValue != null)
-                .Select(x => new ClaimMenuResponse
-                {
-                    MenuId = x.MenuId,
-                    Claim = x.ClaimValue!
-                }).ToListAsync();
-
-            allClaims = userClaims.Concat(roleClaims)
-                .DistinctBy(x => (x.MenuId, x.Claim.ToUpperInvariant())).ToList();
+            roleId = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.OrganisationMembershipId == null
+                && x.Active && x.Role.Active && x.Role.RoleTypeId == roleType.Id && x.Role.RoleType.Active)
+                .Select(x => x.RoleId).SingleOrDefaultAsync();
         }
 
-        List<UserClaimBlacklist> blacklist = await _userClaimBlacklistRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId && x.Active).ToListAsync();
+        List<ClaimMenuResponse> roleClaims = await _roleClaimRepo.GetQueryable(x => x.RoleId == roleId && x.Active)
+            .Select(x => new ClaimMenuResponse
+            {
+                Claim = x.ClaimValue!,
+                MenuId = x.MenuId
+            }).ToListAsync();
+
+        List<ClaimMenuResponse> userClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId && x.Active
+            && x.OrganisationMembershipId == organisationMembershipId)
+            .Select(x => new ClaimMenuResponse
+            {
+                Claim = x.ClaimValue!,
+                MenuId = x.MenuId
+            }).ToListAsync();
+
+        List<ClaimMenuResponse> allClaims = userClaims.Concat(roleClaims)
+            .DistinctBy(x => (x.MenuId, x.Claim)).ToList();
+
+        List<string> blacklistedClaims = await _userClaimBlacklistRepo.GetQueryable(x =>
+            (x.UserId == userId && x.OrganisationId == null && x.RoleId == null)
+            || (organisationId != null && x.OrganisationId == organisationId
+                && (
+                    (x.UserId == userId && x.RoleId == null)
+                    || (x.UserId == null && x.RoleId == roleId)
+                    || (x.UserId == null && x.RoleId == null)
+                )))
+            .Select(x => x.Claim).Distinct().ToListAsync();
 
         List<Menu> menus = await _menuRepo.GetQueryable(x => x.Active)
             .Include(x => x.MenuClaims.Where(claim => claim.Active && claim.RoleTypeId == roleType.Id))
             .OrderBy(x => x.OrderId).ToListAsync();
 
-        List<AllUserMenuClaimsResponse> response = [];
-
-        foreach (Menu menu in menus)
+        List<AllUserMenuClaimsResponse> response = menus.Select(menu => new AllUserMenuClaimsResponse
         {
-            List<ClaimBlackListResponse> claims = [];
-
-            foreach (MenuClaim menuClaim in menu.MenuClaims)
+            MenuId = menu.Id,
+            Menu = menu.Name,
+            Claims = menu.MenuClaims.Where(menuClaim =>
+                allClaims.Any(x => x.Claim == menuClaim.ClaimValue && (x.MenuId == null || x.MenuId == menu.Id)))
+            .Select(menuClaim => new ClaimBlackListResponse
             {
-                string claimValue = menuClaim.ClaimValue;
-
-                bool assigned = allClaims.Any(x => string.Equals(x.Claim, claimValue, StringComparison.OrdinalIgnoreCase)
-                    && (x.MenuId == null || x.MenuId == menu.Id));
-
-                if (!assigned)
-                {
-                    continue;
-                }
-
-                if (claims.Any(x => string.Equals(x.Claim, claimValue, StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-
-                bool blackListed = blacklist.Any(x => string.Equals(x.Claim, claimValue, StringComparison.OrdinalIgnoreCase)
-                    && (x.MenuId == null || x.MenuId == menu.Id));
-
-                claims.Add(new ClaimBlackListResponse
-                {
-                    Claim = claimValue,
-                    BlackListed = blackListed
-                });
-            }
-
-            if (claims.Count > 0)
-            {
-                response.Add(new AllUserMenuClaimsResponse
-                {
-                    MenuId = menu.Id,
-                    Menu = menu.Name,
-                    Claims = claims
-                });
-            }
-        }
+                Claim = menuClaim.ClaimValue,
+                BlackListed = blacklistedClaims.Any(x => x.Trim().ToLowerInvariant() == menuClaim.ClaimValue.Trim().ToLowerInvariant())
+            }).ToList()
+        }).Where(x => x.Claims.Any()).ToList();
 
         return Result<List<AllUserMenuClaimsResponse>>.Success(response);
     }
@@ -1889,72 +2160,42 @@ public class RoleClaimService : IRoleClaimService
         }
 
         // Retrieve permissions using the optional role type and active filters.
-        List<PermissionResponse> permissions = await _unitOfWork.GetRepository<Permission>().GetQueryable(x => (!request.RoleTypeId.HasValue || x.RoleTypeId == request.RoleTypeId.Value)
+        List<PermissionResponse> permissions = await _unitOfWork.GetRepository<MenuClaim>().GetQueryable(x => (!request.RoleTypeId.HasValue || x.RoleTypeId == request.RoleTypeId.Value)
             && (!request.Active.HasValue || x.Active == request.Active.Value))
-            .OrderBy(x => x.Name)
+            .OrderBy(x => x.ClaimValue).ThenBy(x => x.Id)
             .Select(x => new PermissionResponse
             {
                 Id = x.Id,
-                Name = x.Name,
+                Code = x.ClaimValue,
+                Name = x.ClaimValue,
                 ClaimValue = x.ClaimValue,
+                RoleTypeCode = x.RoleType.Code,
+                ReservedForSuperAdmin = x.RoleType.Code == AppConstants.RoleTypes.PlatformCode
+                    && AppConstants.Administration.PermissionCodes.Contains(x.ClaimValue),
                 Active = x.Active
             }).ToListAsync();
 
         return Result<List<PermissionResponse>>.Success(permissions);
     }
 
-    public async Task<Result<bool>> UpdateUserClaims(EditClaimsRequest request)
-    {
-        try
-        {
-            Result<bool> result = await _unitOfWork.ExecuteWithStrategyAsync(async () =>
-            {
-                await using IUnitOfWorkTransaction transaction =
-                    await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
-
-                Result<bool> staged = await AddUserClaims(request);
-                if (!staged.IsSuccess)
-                {
-                    return staged;
-                }
-
-                await transaction.CommitAsync();
-
-                return staged;
-            });
-
-            if (result.IsSuccess && result.Value)
-            {
-                await _cacheService.RemoveByTag(CacheTags.Roles);
-
-                _logger.LogInformation(
-                    "Updated user claims for user {UserId} in organisation {OrganisationId}.",
-                    request.UserId, request.OrganisationId);
-            }
-
-            return result;
-        }
-        catch (Exception exception) when (IsRoleClaimWriteConflict(exception))
-        {
-            return Result<bool>.Conflict("User claims changed concurrently. Retry the request.");
-        }
-    }
-        
     public async Task<Result<bool>> UpdateUserClaims(UpdateClaimsRequest request)
     {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
         try
         {
             Result<bool> result = await _unitOfWork.ExecuteWithStrategyAsync(async () =>
             {
                 await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
-                                
+
                 if (!Guid.TryParseExact(request.UserId, "D", out Guid userKey))
                 {
                     return Result<bool>.ValidationError("Provide a user ID in hyphenated GUID format.");
                 }
 
                 string userId = userKey.ToString();
-                                
+
                 ApplicationUser? user = await _userManager.FindByIdAsync(userId);
                 if (user is null)
                 {
@@ -1971,19 +2212,10 @@ public class RoleClaimService : IRoleClaimService
                     return Result<bool>.ValidationError("Provide a menu list.");
                 }
 
-                if (request.OrganisationId is not null && string.IsNullOrWhiteSpace(request.OrganisationId))
-                {
-                    return Result<bool>.ValidationError("Provide a valid organisation ID.");
-                }
-
-                // Determine whether the request is for Platform or Organisation claims.
                 bool isOrganisation = request.OrganisationId is not null;
 
-                string roleTypeCode = isOrganisation
-                    ? SeedingConstants.RoleTypes.OrganisationCode
-                    : SeedingConstants.RoleTypes.PlatformCode;
+                string roleTypeCode = isOrganisation ? AppConstants.RoleTypes.OrganisationCode : AppConstants.RoleTypes.PlatformCode;
 
-                // Get the appropriate role type.
                 RoleType? roleType = await _unitOfWork.GetRepository<RoleType>().GetQueryable(x => x.Code == roleTypeCode).SingleOrDefaultAsync();
                 if (roleType is null)
                 {
@@ -1996,11 +2228,11 @@ public class RoleClaimService : IRoleClaimService
                 }
 
                 string? organisationId = null;
-                string organisationMembershipId = string.Empty;
+                string? organisationMembershipId = null;
+                string? roleId = null;
 
                 if (isOrganisation)
                 {
-                    // Validate the Organisation ID.
                     if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
                     {
                         return Result<bool>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
@@ -2008,7 +2240,6 @@ public class RoleClaimService : IRoleClaimService
 
                     organisationId = organisationKey.ToString();
 
-                    // Get the Organisation and verify that it is active.
                     Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
                     if (organisation is null)
                     {
@@ -2020,40 +2251,49 @@ public class RoleClaimService : IRoleClaimService
                         return Result<bool>.ValidationError("The organisation is inactive.");
                     }
 
-                    // Verify that the user belongs to the Organisation.
-                    OrganisationMembership? membership = await _membershipRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId).OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
-                    if (membership is null)
+                    OrganisationMembership? organisationMembership = await _membershipRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId)
+                        .OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
+
+                    if (organisationMembership is null)
                     {
                         return Result<bool>.NotFound("The user does not have a membership in the specified organisation.");
                     }
 
-                    if (!membership.Active)
+                    if (!organisationMembership.Active)
                     {
                         return Result<bool>.ValidationError("The organisation membership is inactive.");
                     }
 
-                    // Validate the role assigned to the Organisation membership.
-                    ApplicationRole? membershipRole = await _roleRepo.GetQueryable(x => x.Id == membership.RoleId).SingleOrDefaultAsync();
-                    if (membershipRole is null)
+                    ApplicationUserRole? userRole = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.OrganisationMembershipId == organisationMembership.Id)
+                        .Include(x => x.Role).SingleOrDefaultAsync();
+
+                    if (userRole is null || userRole.Role is null)
                     {
                         return Result<bool>.NotFound("The membership role does not exist.");
                     }
 
-                    if (!membershipRole.Active)
+                    if (!userRole.Active || !userRole.Role.Active)
                     {
                         return Result<bool>.ValidationError("The membership role is inactive.");
                     }
 
-                    if (membershipRole.RoleTypeId != roleType.Id)
+                    if (userRole.Role.RoleTypeId != roleType.Id)
                     {
                         return Result<bool>.ValidationError("The membership role does not belong to the Organisation role type.");
                     }
 
-                    organisationMembershipId = membership.Id;
+                    organisationMembershipId = organisationMembership.Id;
+                    roleId = userRole.RoleId;
+                }
+                else
+                {
+                    roleId = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.OrganisationMembershipId == null
+                        && x.Active && x.Role.Active && x.Role.RoleTypeId == roleType.Id && x.Role.RoleType.Active)
+                        .Select(x => x.RoleId).SingleOrDefaultAsync();
                 }
 
-                // Validate the menu IDs and claim values.
                 List<MenuClaimRequest> requestedMenus = request.Menus.ToList();
+
                 List<string> menuIds = [];
 
                 foreach (MenuClaimRequest requestedMenu in requestedMenus)
@@ -2075,27 +2315,26 @@ public class RoleClaimService : IRoleClaimService
                         menuIds.Add(menuId);
                     }
 
-                    foreach (string value in requestedMenu.Claims)
+                    foreach (string claimValue in requestedMenu.Claims)
                     {
-                        if (string.IsNullOrWhiteSpace(value) || value.Trim().Length > 128 || value.Any(char.IsControl))
+                        if (string.IsNullOrWhiteSpace(claimValue) || claimValue.Trim().Length > 128 || claimValue.Any(char.IsControl))
                         {
-                            return Result<bool>.ValidationError(
-                                "Provide a claim value of at most 128 characters with no control characters.");
+                            return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
                         }
                     }
                 }
 
-                // Get all requested menus and their claims.
-                List<Menu> menus = await _menuRepo.GetQueryable(x => menuIds.Contains(x.Id)).Include(x => x.MenuClaims).ToListAsync();
+                List<Menu> menus = await _menuRepo.GetQueryable(x => x.Active || menuIds.Contains(x.Id))
+                    .Include(x => x.MenuClaims).OrderBy(x => x.OrderId).ToListAsync();
 
-                // Get claims from the request.
+                // Claims from the request.
                 List<ClaimMenuResponse> requestClaims = [];
 
                 foreach (MenuClaimRequest requestedMenu in requestedMenus)
                 {
                     string menuId = Guid.Parse(requestedMenu.MenuId).ToString();
 
-                    Menu? menu = menus.FirstOrDefault(x => x.Id == menuId);
+                    Menu? menu = menus.SingleOrDefault(x => x.Id == menuId);
                     if (menu is null)
                     {
                         return Result<bool>.NotFound($"The menu '{menuId}' does not exist.");
@@ -2110,9 +2349,7 @@ public class RoleClaimService : IRoleClaimService
                     {
                         string claimValue = value.Trim();
 
-                        // Verify that the claim belongs to this menu and role type.
-                        MenuClaim? menuClaim = menu.MenuClaims.FirstOrDefault(x => x.RoleTypeId == roleType.Id && string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-
+                        MenuClaim? menuClaim = menu.MenuClaims.SingleOrDefault(x => x.RoleTypeId == roleType.Id && x.ClaimValue == claimValue);
                         if (menuClaim is null)
                         {
                             return Result<bool>.ValidationError($"The claim '{claimValue}' is not associated with menu '{menuId}' for the specified role type.");
@@ -2123,160 +2360,111 @@ public class RoleClaimService : IRoleClaimService
                             return Result<bool>.ValidationError($"The menu claim '{claimValue}' is inactive.");
                         }
 
-                        // Avoid duplicate claims for the same menu.
-                        bool alreadyAdded = requestClaims.Any(x => x.MenuId == menuId && string.Equals(x.Claim, claimValue, StringComparison.OrdinalIgnoreCase));
-
-                        if (!alreadyAdded)
+                        if (!requestClaims.Any(x => x.MenuId == menuId && x.Claim == claimValue))
                         {
                             requestClaims.Add(new ClaimMenuResponse
                             {
                                 MenuId = menuId,
-                                Claim = claimValue
+                                Claim = menuClaim.ClaimValue
                             });
                         }
                     }
                 }
 
-                // Get the user's blacklist records for the selected context.
-                // A requested claim should not remain blacklisted after it is added.
-                List<UserClaimBlacklist> roleBlackList = await _userClaimBlacklistRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId && x.Active,
-                    tracking: true).ToListAsync();
+                List<ApplicationRoleClaim> assignedRoleClaims = await _roleClaimRepo.GetQueryable(x => x.RoleId == roleId && x.Active)
+                    .ToListAsync();
 
-                // Find matching menu-specific claims to remove from the blacklist.
-                List<UserClaimBlacklist> claimsToRemoveFromBlackList = roleBlackList.Where(blacklisted => blacklisted.MenuId is not null && requestClaims.Any(rc => rc.MenuId == blacklisted.MenuId
-                        && string.Equals(rc.Claim, blacklisted.Claim, StringComparison.OrdinalIgnoreCase))).ToList();
-                                
-                bool hasGlobalBlackList = roleBlackList.Any(blacklisted => blacklisted.MenuId is null && requestClaims.Any(rc => string.Equals(rc.Claim, blacklisted.Claim, StringComparison.OrdinalIgnoreCase)));
+                // Get the effective role claims.
+                List<ClaimMenuResponse> roleClaims = menus.Where(x => x.Active)
+                    .SelectMany(menu => menu.MenuClaims.Where(menuClaim => menuClaim.Active && menuClaim.RoleTypeId == roleType.Id
+                        && assignedRoleClaims.Any(x => x.ClaimValue == menuClaim.ClaimValue && (x.MenuId == null || x.MenuId == menu.Id)))
+                        .Select(menuClaim => new ClaimMenuResponse
+                        {
+                            MenuId = menu.Id,
+                            Claim = menuClaim.ClaimValue
+                        })).ToList();
 
-                if (hasGlobalBlackList)
-                {
-                    return Result<bool>.Conflict("A requested claim has a global blacklist restriction. Use the full user-claims update to resolve it.");
-                }
+                List<ApplicationUserClaim> existingUserClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId
+                    && x.OrganisationMembershipId == organisationMembershipId, tracking: true).ToListAsync();
 
-                // Prepare the direct claims to add or reactivate.
-                List<ApplicationUserClaim> claimsToAdd = [];
-                List<ApplicationUserClaim> claimsToUpdate = [];
+                // Claims in the request that are not in the role claims.
+                List<ClaimMenuResponse> claimsInRequestNotInRole = requestClaims
+                    .Where(r => !roleClaims.Any(rc => rc.Claim == r.Claim && rc.MenuId == r.MenuId)).ToList();
 
-                List<OrganisationUserClaim> permissionsToAdd = [];
-                List<OrganisationUserClaim> permissionsToUpdate = [];
+                // Claims in the role claims but not in the request.
+                List<ClaimMenuResponse> claimsInRoleNotInRequest = roleClaims
+                    .Where(rc => !requestClaims.Any(r => r.Claim == rc.Claim))
+                    .DistinctBy(x => x.Claim).ToList();
 
-                if (isOrganisation)
-                {
-                    // Get existing user permissions for this Organisation membership.
-                    List<OrganisationUserClaim> existingUserPermissions = await _organisationUserPermissionRepo.GetQueryable(x =>
-                        x.OrganisationMembershipId == organisationMembershipId, tracking: true).ToListAsync();
+                // Claims in the request that are also in the role claims.
+                List<ClaimMenuResponse> claimsInRequestAndRole = requestClaims
+                    .Where(rc => roleClaims.Any(r => r.Claim == rc.Claim))
+                    .DistinctBy(x => x.Claim).ToList();
 
-                    // Get the Organisation permission catalogue.
-                    List<Permission> permissions = await _unitOfWork.GetRepository<Permission>().GetQueryable(x => x.RoleTypeId == roleType.Id).ToListAsync();
+                // Get blacklisted claims for the user.
+                List<UserClaimBlacklist> roleBlackList = await _userClaimBlacklistRepo.GetQueryable(x => x.UserId == userId
+                    && x.OrganisationId == organisationId && x.RoleId == null, tracking: true).ToListAsync();
 
-                    // Organisation permissions do not store MenuId.
-                    // Each permission is assigned only once per Organisation membership.
-                    List<string> additionalClaims = requestClaims.Select(x => x.Claim).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                // Find matching claims to remove from the blacklist.
+                List<UserClaimBlacklist> claimsToRemoveFromBlackList = roleBlackList
+                    .Where(blacklisted => claimsInRequestAndRole.Any(rc => rc.Claim == blacklisted.Claim)).ToList();
 
-                    foreach (string claimValue in additionalClaims)
+                // Role claims to blacklist.
+                List<UserClaimBlacklist> roleBlacklistToAdd = claimsInRoleNotInRequest
+                    .Where(rc => !roleBlackList.Any(x => x.Claim == rc.Claim))
+                    .Select(rc => new UserClaimBlacklist
                     {
-                        // Verify that the Organisation permission exists and is active.
-                        Permission? permission = permissions.FirstOrDefault(x => string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-                        if (permission is null)
-                        {
-                            return Result<bool>.NotFound($"The permission '{claimValue}' does not exist.");
-                        }
+                        UserId = userId,
+                        OrganisationId = organisationId,
+                        Claim = rc.Claim,
+                        MenuId = rc.MenuId
+                    }).ToList();
 
-                        if (!permission.Active)
-                        {
-                            return Result<bool>.ValidationError($"The permission '{claimValue}' is inactive.");
-                        }
-
-                        // Check whether the user already has this permission.
-                        OrganisationUserClaim? existing = existingUserPermissions.FirstOrDefault(x => x.PermissionId == permission.Id);
-                        if (existing is null)
-                        {
-                            // Add a new direct Organisation permission.
-                            permissionsToAdd.Add(new OrganisationUserClaim
-                            {
-                                OrganisationMembershipId = organisationMembershipId,
-                                PermissionId = permission.Id,
-                                Active = true
-                            });
-                        }
-                        else if (!existing.Active)
-                        {
-                            // Reactivate an existing inactive permission.
-                            existing.Active = true;
-                            permissionsToUpdate.Add(existing);
-                        }
-                    }
-                }
-                else
-                {
-                    // Get existing direct Platform user claims.
-                    List<ApplicationUserClaim> existingUserClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId && x.ClaimType == SeedingConstants.Administration.ClaimType,
-                        tracking: true).ToListAsync();
-
-                    foreach (ClaimMenuResponse claim in requestClaims)
+                // Additional claims to assign directly to the user.
+                List<ApplicationUserClaim> claimsToAdd = claimsInRequestNotInRole
+                    .Select(rc => new ApplicationUserClaim
                     {
-                        // Check whether the user already has this direct claim.
-                        ApplicationUserClaim? existing = existingUserClaims.FirstOrDefault(x => x.MenuId == claim.MenuId
-                            && string.Equals(x.ClaimValue, claim.Claim, StringComparison.OrdinalIgnoreCase));
+                        UserId = userId,
+                        OrganisationMembershipId = organisationMembershipId,
+                        ClaimValue = rc.Claim,
+                        MenuId = rc.MenuId,
+                        Active = true
+                    }).ToList();
 
-                        if (existing is null)
-                        {
-                            // Add the claim directly to the user.
-                            claimsToAdd.Add(new ApplicationUserClaim
-                            {
-                                UserId = userId,
-                                MenuId = claim.MenuId,
-                                ClaimType = SeedingConstants.Administration.ClaimType,
-                                ClaimValue = claim.Claim,
-                                Active = true
-                            });
-                        }
-                        else if (!existing.Active)
-                        {
-                            existing.Active = true;
-                            claimsToUpdate.Add(existing);
-                        }
-                    }
+                // Delete existing direct user claims.
+                if (existingUserClaims.Any())
+                {
+                    await _userClaimRepo.DeleteRangeAsync(existingUserClaims);
                 }
 
-                // Persist the blacklist changes first.
-                // This method does not blacklist claims missing from the request.
-                if (claimsToRemoveFromBlackList.Count > 0)
+                // Delete matching blacklist records.
+                if (claimsToRemoveFromBlackList.Any())
                 {
                     await _userClaimBlacklistRepo.DeleteRangeAsync(claimsToRemoveFromBlackList);
                 }
 
-                if (permissionsToAdd.Count > 0)
+                // Blacklist role claims omitted from the request.
+                if (roleBlacklistToAdd.Any())
                 {
-                    await _organisationUserPermissionRepo.AddRangeAsync(permissionsToAdd);
+                    await _userClaimBlacklistRepo.AddRangeAsync(roleBlacklistToAdd);
                 }
 
-                if (claimsToAdd.Count > 0)
+                // Add additional user claims.
+                if (claimsToAdd.Any())
                 {
                     await _userClaimRepo.AddRangeAsync(claimsToAdd);
                 }
 
-                if ((permissionsToUpdate.Count > 0 || claimsToUpdate.Count > 0)
-                    && claimsToRemoveFromBlackList.Count == 0 && permissionsToAdd.Count == 0 && claimsToAdd.Count == 0)
-                {
-                    await _unitOfWork.SaveChangesAsync();
-                }
-
                 await transaction.CommitAsync();
 
-                bool changed = claimsToAdd.Count > 0 || claimsToUpdate.Count > 0
-                    || permissionsToAdd.Count > 0 || permissionsToUpdate.Count > 0
-                    || claimsToRemoveFromBlackList.Count > 0;
-
-                return Result<bool>.Success(changed);
+                return Result<bool>.Success(true);
             });
 
             if (result.IsSuccess && result.Value)
             {
                 await _cacheService.RemoveByTag(CacheTags.Roles);
 
-                _logger.LogInformation("Added or updated user claims for user {UserId} in organisation {OrganisationId}.",
-                    request.UserId, request.OrganisationId);
+                _logger.LogInformation("Updated user claims for user {UserId} in organisation {OrganisationId}.", request.UserId, request.OrganisationId);
             }
 
             return result;
@@ -2287,431 +2475,272 @@ public class RoleClaimService : IRoleClaimService
         }
     }
 
-    private async Task<Result<bool>> AddUserClaims(EditClaimsRequest request)
+    public async Task<Result<bool>> BlacklistOrganisationClaims(OrganisationClaimsBlacklistRequest request)
     {
-        if (!Guid.TryParseExact(request.UserId, "D", out Guid userKey))
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        try
         {
-            return Result<bool>.ValidationError("Provide a user ID in hyphenated GUID format.");
-        }
-
-        string userId = userKey.ToString();
-
-        ApplicationUser? user = await _userManager.FindByIdAsync(userId);
-        if (user is null)
-        {
-            return Result<bool>.NotFound("The user does not exist.");
-        }
-
-        if (!user.Active)
-        {
-            return Result<bool>.ValidationError("The user is inactive.");
-        }
-
-        if (request.Menus is null)
-        {
-            return Result<bool>.ValidationError("Provide a menu list.");
-        }
-
-        if (request.OrganisationId is not null && string.IsNullOrWhiteSpace(request.OrganisationId))
-        {
-            return Result<bool>.ValidationError("Provide a valid organisation ID.");
-        }
-
-        bool isOrganisation = request.OrganisationId is not null;
-
-        string roleTypeCode = isOrganisation
-            ? SeedingConstants.RoleTypes.OrganisationCode
-            : SeedingConstants.RoleTypes.PlatformCode;
-
-        RoleType? roleType = await _unitOfWork.GetRepository<RoleType>().GetQueryable(x => x.Code == roleTypeCode).SingleOrDefaultAsync();
-        if (roleType is null)
-        {
-            return Result<bool>.NotFound("The role type does not exist.");
-        }
-
-        if (!roleType.Active)
-        {
-            return Result<bool>.ValidationError("The role type is inactive.");
-        }
-
-        string? organisationId = null;
-        string organisationMembershipId = string.Empty;
-        string organisationRoleId = string.Empty;
-
-        if (isOrganisation)
-        {
-            if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
+            Result<bool> result = await _unitOfWork.ExecuteWithStrategyAsync(async () =>
             {
-                return Result<bool>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
-            }
+                await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
 
-            organisationId = organisationKey.ToString();
-
-            // Get the Organisation and verify that it is active.
-            Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
-            if (organisation is null)
-            {
-                return Result<bool>.NotFound("The organisation does not exist.");
-            }
-
-            if (!organisation.Active)
-            {
-                return Result<bool>.ValidationError("The organisation is inactive.");
-            }
-
-            // Verify that the user belongs to the Organisation.
-            OrganisationMembership? membership = await _membershipRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId).OrderByDescending(x => x.Active).ThenBy(x => x.Id).FirstOrDefaultAsync();
-            if (membership is null)
-            {
-                return Result<bool>.NotFound("The user does not have a membership in the specified organisation.");
-            }
-
-            if (!membership.Active)
-            {
-                return Result<bool>.ValidationError("The organisation membership is inactive.");
-            }
-
-            // Get the role assigned to the Organisation membership.
-            ApplicationRole? membershipRole = await _roleRepo.GetQueryable(x => x.Id == membership.RoleId).SingleOrDefaultAsync();
-            if (membershipRole is null)
-            {
-                return Result<bool>.NotFound("The membership role does not exist.");
-            }
-
-            if (!membershipRole.Active)
-            {
-                return Result<bool>.ValidationError("The membership role is inactive.");
-            }
-
-            if (membershipRole.RoleTypeId != roleType.Id)
-            {
-                return Result<bool>.ValidationError("The membership role does not belong to the Organisation role type.");
-            }
-
-            organisationMembershipId = membership.Id;
-            organisationRoleId = membership.RoleId;
-        }
-
-        // Validate the menu IDs and claim values before retrieving the menus.
-        List<MenuClaimRequest> requestedMenus = request.Menus.ToList();
-        List<string> menuIds = [];
-
-        foreach (MenuClaimRequest requestedMenu in requestedMenus)
-        {
-            if (requestedMenu is null || !Guid.TryParseExact(requestedMenu.MenuId, "D", out Guid menuKey))
-            {
-                return Result<bool>.ValidationError("Provide a menu ID in hyphenated GUID format.");
-            }
-
-            if (requestedMenu.Claims is null)
-            {
-                return Result<bool>.ValidationError($"Provide a claim list for menu '{requestedMenu.MenuId}'.");
-            }
-
-            string menuId = menuKey.ToString();
-
-            if (!menuIds.Contains(menuId))
-            {
-                menuIds.Add(menuId);
-            }
-
-            foreach (string value in requestedMenu.Claims)
-            {
-                if (string.IsNullOrWhiteSpace(value) || value.Trim().Length > 128 || value.Any(char.IsControl))
+                if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
                 {
-                    return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
-                }
-            }
-        }
-
-        // Get all active menus and inactive menus referenced in the request.
-        List<Menu> menus = await _menuRepo.GetQueryable(x => x.Active || menuIds.Contains(x.Id)).Include(x => x.MenuClaims).OrderBy(x => x.OrderId).ToListAsync();
-
-        // Get the claims submitted through the request.
-        List<ClaimMenuResponse> requestClaims = [];
-
-        foreach (MenuClaimRequest requestedMenu in requestedMenus)
-        {
-            string menuId = Guid.Parse(requestedMenu.MenuId).ToString();
-
-            Menu? menu = menus.FirstOrDefault(x => x.Id == menuId);
-            if (menu is null)
-            {
-                return Result<bool>.NotFound($"The menu '{menuId}' does not exist.");
-            }
-
-            if (!menu.Active)
-            {
-                return Result<bool>.ValidationError($"The menu '{menuId}' is inactive.");
-            }
-
-            foreach (string value in requestedMenu.Claims)
-            {
-                string claimValue = value.Trim();
-
-                // Verify that the claim belongs to the menu and role type.
-                MenuClaim? menuClaim = menu.MenuClaims.FirstOrDefault(x => x.RoleTypeId == roleType.Id && string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-                if (menuClaim is null)
-                {
-                    return Result<bool>.ValidationError($"The claim '{claimValue}' is not associated with menu '{menuId}' for the specified role type.");
+                    return Result<bool>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
                 }
 
-                if (!menuClaim.Active)
+                string organisationId = organisationKey.ToString();
+
+                Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
+
+                if (organisation is null)
                 {
-                    return Result<bool>.ValidationError($"The menu claim '{claimValue}' is inactive.");
+                    return Result<bool>.NotFound("The organisation does not exist.");
                 }
 
-                bool alreadyAdded = requestClaims.Any(x => x.MenuId == menuId && string.Equals(x.Claim, claimValue, StringComparison.OrdinalIgnoreCase));
-                if (!alreadyAdded)
+                if (!organisation.Active)
                 {
-                    requestClaims.Add(new ClaimMenuResponse
+                    return Result<bool>.ValidationError("The organisation is inactive.");
+                }
+
+                string? roleId = null;
+
+                // Validate the role when restricting claims for a specific organisation role.
+                if (request.RoleId is not null)
+                {
+                    if (!Guid.TryParseExact(request.RoleId, "D", out Guid roleKey))
                     {
-                        MenuId = menuId,
-                        Claim = claimValue
-                    });
-                }
-            }
-        }
+                        return Result<bool>.ValidationError("Provide a role ID in hyphenated GUID format.");
+                    }
 
-        // Get the user's role claims and existing direct user claims.
-        List<ClaimMenuResponse> roleClaims = [];
-        List<ApplicationUserClaim> existingUserClaims = [];
-        List<OrganisationUserClaim> existingUserPermissions = [];
-        List<Permission> permissions = [];
+                    roleId = roleKey.ToString();
 
-        if (isOrganisation)
-        {
-            // Get the claims assigned to the Organisation role.
-            List<string> organizationClaims = await _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId && x.RoleId == organisationRoleId
-                && x.Active && x.Permission.Active && x.Permission.RoleTypeId == roleType.Id).Select(x => x.Permission.ClaimValue).ToListAsync();
+                    ApplicationRole? role = await _roleRepo.GetQueryable(x => x.Id == roleId).Include(x => x.RoleType).SingleOrDefaultAsync();
 
-            // Get the user's existing direct permissions for this Organisation.
-            // These will be deleted and replaced with the new direct permissions.
-            existingUserPermissions = await _organisationUserPermissionRepo.GetQueryable(x => x.OrganisationMembershipId == organisationMembershipId, tracking: true).ToListAsync();
-
-            // Get the Organisation permission catalogue.
-            permissions = await _unitOfWork.GetRepository<Permission>().GetQueryable(x => x.RoleTypeId == roleType.Id).ToListAsync();
-
-            // Verify that the requested claims exist as Organisation permissions.
-            foreach (ClaimMenuResponse claim in requestClaims)
-            {
-                Permission? permission = permissions.FirstOrDefault(x =>
-                    string.Equals(x.ClaimValue, claim.Claim, StringComparison.OrdinalIgnoreCase));
-
-                if (permission is null)
-                {
-                    return Result<bool>.NotFound($"The permission '{claim.Claim}' does not exist.");
-                }
-
-                if (!permission.Active)
-                {
-                    return Result<bool>.ValidationError($"The permission '{claim.Claim}' is inactive.");
-                }
-            }
-
-            // Match Organisation role claims to their menus through MenuClaim.
-            // OrganisationRoleClaim does not store MenuId.
-            foreach (Menu menu in menus.Where(x => x.Active))
-            {
-                foreach (MenuClaim menuClaim in menu.MenuClaims.Where(x => x.Active && x.RoleTypeId == roleType.Id))
-                {
-                    bool exists = organizationClaims.Any(x => string.Equals(x, menuClaim.ClaimValue, StringComparison.OrdinalIgnoreCase));
-
-                    if (exists && !roleClaims.Any(x => x.MenuId == menu.Id && string.Equals(x.Claim, menuClaim.ClaimValue, StringComparison.OrdinalIgnoreCase)))
+                    if (role is null)
                     {
-                        roleClaims.Add(new ClaimMenuResponse
-                        {
-                            MenuId = menu.Id,
-                            Claim = menuClaim.ClaimValue
-                        });
+                        return Result<bool>.NotFound("The role does not exist.");
+                    }
+
+                    if (!role.Active)
+                    {
+                        return Result<bool>.ValidationError("The role is inactive.");
+                    }
+
+                    if (!role.RoleType.Active)
+                    {
+                        return Result<bool>.ValidationError("The role type is inactive.");
+                    }
+
+                    if (role.RoleType.Code != AppConstants.RoleTypes.OrganisationCode)
+                    {
+                        return Result<bool>.ValidationError("The specified role is not an organisation role.");
                     }
                 }
-            }
-        }
-        else
-        {
-            // Get the user's active Platform roles.
-            List<string> roleIds = await _userRoleRepo.GetQueryable(x => x.UserId == userId && x.Active && x.Role.Active && x.Role.RoleType.Active
-                && x.Role.RoleTypeId == roleType.Id).Select(x => x.RoleId).ToListAsync();
 
-            // Get the claims assigned to those roles.
-            // We are not removing or changing the role claims.
-            List<ApplicationRoleClaim> assignedRoleClaims = await _roleClaimRepo.GetQueryable(x => roleIds.Contains(x.RoleId) && x.Active
-                && x.ClaimType == SeedingConstants.Administration.ClaimType && x.ClaimValue != null).ToListAsync();
-
-            // Get existing direct Platform user claims.
-            // These will be deleted and replaced with the new direct claims.
-            existingUserClaims = await _userClaimRepo.GetQueryable(x => x.UserId == userId && x.ClaimType == SeedingConstants.Administration.ClaimType, tracking: true).ToListAsync();
-
-            // Match Platform role claims to their menus.
-            // A role claim without MenuId can belong to any matching menu.
-            foreach (Menu menu in menus.Where(x => x.Active))
-            {
-                foreach (MenuClaim menuClaim in menu.MenuClaims.Where(x => x.Active && x.RoleTypeId == roleType.Id))
+                if (request.Claims is null)
                 {
-                    bool exists = assignedRoleClaims.Any(x => string.Equals(x.ClaimValue, menuClaim.ClaimValue, StringComparison.OrdinalIgnoreCase)
-                        && (x.MenuId == null || x.MenuId == menu.Id));
+                    return Result<bool>.ValidationError("Provide a claim list.");
+                }
 
-                    if (exists && !roleClaims.Any(x => x.MenuId == menu.Id && string.Equals(x.Claim, menuClaim.ClaimValue, StringComparison.OrdinalIgnoreCase)))
+                // Validate and consolidate the requested claims.
+                List<string> requestedClaims = [];
+
+                foreach (string claimValue in request.Claims)
+                {
+                    if (string.IsNullOrWhiteSpace(claimValue) || claimValue.Trim().Length > 128 || claimValue.Any(char.IsControl))
                     {
-                        roleClaims.Add(new ClaimMenuResponse
-                        {
-                            MenuId = menu.Id,
-                            Claim = menuClaim.ClaimValue
-                        });
+                        return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
+                    }
+
+                    string trimmedClaimValue = claimValue.Trim();
+
+                    if (!requestedClaims.Contains(trimmedClaimValue))
+                    {
+                        requestedClaims.Add(trimmedClaimValue);
                     }
                 }
-            }
-        }
 
-        // Claims in the request that are not in the role claims.
-        // These are additional claims that must be assigned directly to the user.
-        List<ClaimMenuResponse> claimsInRequestNotInRole = requestClaims.Where(r => !roleClaims.Any(rc => rc.MenuId == r.MenuId
-                && string.Equals(rc.Claim, r.Claim, StringComparison.OrdinalIgnoreCase))).ToList();
-
-        // Claims in the role claims but not in the request.
-        // These claims must be added to the user's blacklist.
-        List<ClaimMenuResponse> claimsInRoleNotInRequest = roleClaims.Where(rc => !requestClaims.Any(r => r.MenuId == rc.MenuId
-                && string.Equals(r.Claim, rc.Claim, StringComparison.OrdinalIgnoreCase))).ToList();
-
-        // Claims in the request that are also in the role claims.
-        // If any of these claims are blacklisted, they must be removed from the blacklist.
-        List<ClaimMenuResponse> claimsInRequestAndRole = requestClaims.Where(r => roleClaims.Any(rc => rc.MenuId == r.MenuId
-                && string.Equals(rc.Claim, r.Claim, StringComparison.OrdinalIgnoreCase))).ToList();
-
-        // Get existing blacklisted claims for the user.
-        // Platform users have OrganisationId = null.
-        // Organisation users have their selected OrganisationId.
-        List<UserClaimBlacklist> roleBlackList = await _userClaimBlacklistRepo.GetQueryable(x => x.UserId == userId && x.OrganisationId == organisationId, tracking: true).ToListAsync();
-
-        // Find claims that must be removed from the blacklist.
-        List<UserClaimBlacklist> claimsToRemoveFromBlackList = roleBlackList.Where(blacklisted => blacklisted.Active && (claimsInRequestAndRole.Any(rc => rc.MenuId == blacklisted.MenuId
-            && string.Equals(rc.Claim, blacklisted.Claim, StringComparison.OrdinalIgnoreCase))
-            || !claimsInRoleNotInRequest.Any(rc => rc.MenuId == blacklisted.MenuId
-            && string.Equals(rc.Claim, blacklisted.Claim, StringComparison.OrdinalIgnoreCase)))).ToList();
-
-        // Prepare the role claims that must be added to the blacklist.
-        List<UserClaimBlacklist> roleBlacklistToAdd = [];
-        bool blacklistReactivated = false;
-
-        foreach (ClaimMenuResponse claim in claimsInRoleNotInRequest)
-        {
-            // Check whether the user already has this claim in the blacklist.
-            UserClaimBlacklist? existing = roleBlackList.FirstOrDefault(x => x.MenuId == claim.MenuId && string.Equals(x.Claim, claim.Claim, StringComparison.OrdinalIgnoreCase));
-            if (existing is null)
-            {
-                // Add a new blacklist record for a role claim missing from the request.
-                roleBlacklistToAdd.Add(new UserClaimBlacklist
+                if (!requestedClaims.Any())
                 {
-                    UserId = userId,
-                    OrganisationId = organisationId,
-                    MenuId = claim.MenuId,
-                    Claim = claim.Claim,
-                    Active = true
-                });
-            }
-            else if (!existing.Active)
-            {
-                existing.Active = true;
-                blacklistReactivated = true;
-            }
-        }
+                    await transaction.CommitAsync();
 
-        // Prepare the new direct user claims.
-        // The old direct user claims will be deleted before adding these.
-        List<ApplicationUserClaim> claimsToAdd = [];
-        List<OrganisationUserClaim> permissionsToAdd = [];
-
-        if (isOrganisation)
-        {
-            // Get additional Organisation claims that are not provided by the role.
-            // Only one direct permission is needed per claim value.
-            List<string> additionalClaims = claimsInRequestNotInRole.Select(x => x.Claim)
-                .Where(x => !roleClaims.Any(rc => string.Equals(rc.Claim, x, StringComparison.OrdinalIgnoreCase)))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-
-            foreach (string claimValue in additionalClaims)
-            {
-                // Find the corresponding Organisation permission.
-                Permission? permission = permissions.FirstOrDefault(x => x.Active && string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-                if (permission is null)
-                {
-                    return Result<bool>.NotFound($"The permission '{claimValue}' does not exist.");
+                    return Result<bool>.Success(false);
                 }
 
-                // Prepare the new direct permission for the user's membership.
-                permissionsToAdd.Add(new OrganisationUserClaim
+                // Retrieve active organisation menu claims.
+                List<string> organisationClaims = await _unitOfWork.GetRepository<MenuClaim>().GetQueryable(x => x.Active
+                    && x.Menu.Active
+                    && x.RoleType.Active
+                    && x.RoleType.Code == AppConstants.RoleTypes.OrganisationCode
+                    && requestedClaims.Contains(x.ClaimValue))
+                    .Select(x => x.ClaimValue).Distinct().ToListAsync();
+
+                // Validate the requested claims against the organisation claim catalogue.
+                foreach (string claimValue in requestedClaims)
                 {
-                    OrganisationMembershipId = organisationMembershipId,
-                    PermissionId = permission.Id,
-                    Active = true
-                });
-            }
-        }
-        else
-        {
-            // Create direct Platform user claims from claimsInRequestNotInRole.
-            claimsToAdd = claimsInRequestNotInRole.Select(rc => new ApplicationUserClaim
+                    if (!organisationClaims.Any(x => x == claimValue))
+                    {
+                        return Result<bool>.ValidationError($"The claim '{claimValue}' is not an active organisation claim.");
+                    }
+                }
+
+                // Retrieve existing blacklist records for the specified organisation and role scope.
+                List<UserClaimBlacklist> existingBlacklistedClaims = await _userClaimBlacklistRepo.GetQueryable(x => x.OrganisationId == organisationId
+                    && x.RoleId == roleId
+                    && x.UserId == null
+                    && requestedClaims.Contains(x.Claim))
+                .ToListAsync();
+
+                // Identify claims that have not already been blacklisted.
+                List<UserClaimBlacklist> claimsToBlacklist = requestedClaims
+                    .Where(claim => !existingBlacklistedClaims.Any(x => x.Claim == claim))
+                    .Select(claim => new UserClaimBlacklist
+                    {
+                        OrganisationId = organisationId,
+                        RoleId = roleId,
+                        UserId = null,
+                        Claim = claim
+                    }).ToList();
+
+                // Add new blacklist records.
+                if (claimsToBlacklist.Any())
+                {
+                    await _userClaimBlacklistRepo.AddRangeAsync(claimsToBlacklist);
+                }
+
+                await transaction.CommitAsync();
+
+                return Result<bool>.Success(claimsToBlacklist.Any());
+            });
+
+            if (result.IsSuccess && result.Value)
             {
-                UserId = userId,
-                ClaimType = SeedingConstants.Administration.ClaimType,
-                ClaimValue = rc.Claim,
-                Active = true,
-                MenuId = rc.MenuId
-            }).ToList();
-        }
+                await _cacheService.RemoveByTag(CacheTags.Roles);
 
-        // Delete all existing direct user claims.
-        // Role claims are not deleted because they belong to the role, not the user.
-        if (isOrganisation)
-        {
-            // Delete direct permissions only for the selected Organisation membership.
-            if (existingUserPermissions.Count > 0)
-            {
-                await _organisationUserPermissionRepo.DeleteRangeAsync(existingUserPermissions);
+                _logger.LogInformation("Blacklisted claims for organisation {OrganisationId} and role {RoleId}.",
+                    request.OrganisationId, request.RoleId);
             }
-        }
-        else if (existingUserClaims.Count > 0)
-        {
-            // Delete the user's existing direct Platform claims.
-            await _userClaimRepo.DeleteRangeAsync(existingUserClaims);
-        }
 
-        // Remove claims from the user's blacklist when they are now included
-        // in the request or no longer need to be blacklisted.
-        if (claimsToRemoveFromBlackList.Count > 0)
-        {
-            await _userClaimBlacklistRepo.DeleteRangeAsync(claimsToRemoveFromBlackList);
+            return result.IsSuccess ? Result<bool>.Success(true) : result;
         }
-
-        // Insert the new blacklist records for role claims missing from the request.
-        if (roleBlacklistToAdd.Count > 0)
+        catch (Exception exception) when (IsRoleClaimWriteConflict(exception))
         {
-            await _userClaimBlacklistRepo.AddRangeAsync(roleBlacklistToAdd);
+            return Result<bool>.Conflict("Organisation claim blacklist changed concurrently. Retry the request.");
         }
+    }
 
-        // Insert the replacement direct user claims.
-        if (isOrganisation)
+    public async Task<Result<bool>> RemoveOrganisationClaimsBlacklist(OrganisationClaimsBlacklistRequest request)
+    {
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<bool>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        try
         {
-            // Insert additional permissions for the Organisation membership.
-            if (permissionsToAdd.Count > 0)
+            Result<bool> result = await _unitOfWork.ExecuteWithStrategyAsync(async () =>
             {
-                await _organisationUserPermissionRepo.AddRangeAsync(permissionsToAdd);
+                await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
+
+                if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
+                {
+                    return Result<bool>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+                }
+
+                string organisationId = organisationKey.ToString();
+
+                Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
+
+                if (organisation is null)
+                {
+                    return Result<bool>.NotFound("The organisation does not exist.");
+                }
+
+                string? roleId = null;
+
+                // Validate the role when removing restrictions for a specific organisation role.
+                if (request.RoleId is not null)
+                {
+                    if (!Guid.TryParseExact(request.RoleId, "D", out Guid roleKey))
+                    {
+                        return Result<bool>.ValidationError("Provide a role ID in hyphenated GUID format.");
+                    }
+
+                    roleId = roleKey.ToString();
+
+                    ApplicationRole? role = await _roleRepo.GetQueryable(x => x.Id == roleId).Include(x => x.RoleType).SingleOrDefaultAsync();
+                    if (role is null)
+                    {
+                        return Result<bool>.NotFound("The role does not exist.");
+                    }
+
+                    if (role.RoleType.Code != AppConstants.RoleTypes.OrganisationCode)
+                    {
+                        return Result<bool>.ValidationError("The specified role is not an organisation role.");
+                    }
+                }
+
+                if (request.Claims is null)
+                {
+                    return Result<bool>.ValidationError("Provide a claim list.");
+                }
+
+                // Validate and consolidate the requested claims.
+                List<string> requestedClaims = [];
+
+                foreach (string claimValue in request.Claims)
+                {
+                    if (string.IsNullOrWhiteSpace(claimValue) || claimValue.Trim().Length > 128 || claimValue.Any(char.IsControl))
+                    {
+                        return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
+                    }
+
+                    string trimmedClaimValue = claimValue.Trim();
+
+                    if (!requestedClaims.Contains(trimmedClaimValue))
+                    {
+                        requestedClaims.Add(trimmedClaimValue);
+                    }
+                }
+
+                if (!requestedClaims.Any())
+                {
+                    await transaction.CommitAsync();
+
+                    return Result<bool>.Success(false);
+                }
+
+                // Retrieve blacklist records for the specified organisation and role scope.
+                List<UserClaimBlacklist> blacklistedClaims = await _userClaimBlacklistRepo.GetQueryable(x => x.OrganisationId == organisationId
+                    && x.RoleId == roleId
+                    && x.UserId == null
+                    && requestedClaims.Contains(x.Claim), tracking: true).ToListAsync();
+
+                // Remove existing blacklist records.
+                if (blacklistedClaims.Any())
+                {
+                    await _userClaimBlacklistRepo.DeleteRangeAsync(blacklistedClaims);
+                }
+
+                await transaction.CommitAsync();
+
+                return Result<bool>.Success(blacklistedClaims.Any());
+            });
+
+            if (result.IsSuccess && result.Value)
+            {
+                await _cacheService.RemoveByTag(CacheTags.Roles);
+
+                _logger.LogInformation("Removed blacklisted claims for organisation {OrganisationId} and role {RoleId}.", request.OrganisationId, request.RoleId);
             }
-        }
-        else if (claimsToAdd.Count > 0)
-        {
-            // Insert additional direct Platform user claims.
-            await _userClaimRepo.AddRangeAsync(claimsToAdd);
-        }
 
-        if (blacklistReactivated && existingUserPermissions.Count == 0 && existingUserClaims.Count == 0
-            && claimsToRemoveFromBlackList.Count == 0 && roleBlacklistToAdd.Count == 0 && permissionsToAdd.Count == 0 && claimsToAdd.Count == 0)
-        {
-            await _unitOfWork.SaveChangesAsync();
+            return result.IsSuccess ? Result<bool>.Success(true) : result;
         }
-
-        return Result<bool>.Success(true);
+        catch (Exception exception) when (IsRoleClaimWriteConflict(exception))
+        {
+            return Result<bool>.Conflict("Organisation claim blacklist changed concurrently. Retry the request.");
+        }
     }
 
     private static bool IsRoleClaimWriteConflict(Exception exception) => exception switch
@@ -2722,294 +2751,6 @@ public class RoleClaimService : IRoleClaimService
         { InnerException: Exception inner } => IsRoleClaimWriteConflict(inner),
         _ => false
     };
-
-    private async Task<Result<bool>> StageRoleClaims(UpdateRoleClaimsRequest request)
-    {
-        if (!Guid.TryParseExact(request.RoleId, "D", out Guid roleKey))
-        {
-            return Result<bool>.ValidationError("Provide a role ID in hyphenated GUID format.");
-        }
-
-        string roleId = roleKey.ToString();
-        ApplicationRole? role = await _roleRepo
-            .GetQueryable(x => x.Id == roleId)
-            .SingleOrDefaultAsync();
-
-        if (role is null)
-        {
-            return Result<bool>.NotFound("The role does not exist.");
-        }
-
-        if (!role.Active)
-        {
-            return Result<bool>.ValidationError("The role is inactive.");
-        }
-
-        RoleType? roleType = await _unitOfWork
-            .GetRepository<RoleType>()
-            .GetQueryable(x => x.Id == role.RoleTypeId)
-            .SingleOrDefaultAsync();
-
-        if (roleType is null)
-        {
-            return Result<bool>.NotFound("The role type does not exist.");
-        }
-
-        if (!roleType.Active)
-        {
-            return Result<bool>.ValidationError("The role type is inactive.");
-        }
-
-        if (role.RoleTypeId != request.RoleTypeId)
-        {
-            return Result<bool>.ValidationError("The specified role type does not match the role's assigned role type.");
-        }
-
-        string? organisationId = null;
-        if (roleType.Code == SeedingConstants.RoleTypes.OrganisationCode)
-        {
-            if (string.IsNullOrWhiteSpace(request.OrganisationId))
-            {
-                return Result<bool>.ValidationError("An organisation ID is required for Organisation roles.");
-            }
-
-            if (!Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationKey))
-            {
-                return Result<bool>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
-            }
-
-            organisationId = organisationKey.ToString();
-            Organisation? organisation = await _organisationRepo.GetQueryable(x => x.Id == organisationId).SingleOrDefaultAsync();
-            if (organisation is null)
-            {
-                return Result<bool>.NotFound("The organisation does not exist.");
-            }
-
-            if (!organisation.Active)
-            {
-                return Result<bool>.ValidationError("The organisation is inactive.");
-            }
-        }
-        else if (roleType.Code == SeedingConstants.RoleTypes.PlatformCode)
-        {
-            if (request.OrganisationId is not null)
-            {
-                return Result<bool>.ValidationError("An organisation ID cannot be supplied for Platform roles.");
-            }
-        }
-        else
-        {
-            return Result<bool>.ValidationError("The role type does not support claim assignments.");
-        }
-
-        if (request.Menus is null)
-        {
-            return Result<bool>.ValidationError("Provide a menu list.");
-        }
-
-        List<MenuClaimsRequest> requestedMenus = [];
-        foreach (MenuClaimsRequest menu in request.Menus)
-        {
-            if (menu is null || !Guid.TryParseExact(menu.MenuId, "D", out Guid menuKey))
-            {
-                return Result<bool>.ValidationError("Provide a menu ID in hyphenated GUID format.");
-            }
-
-            if (menu.Claims is null)
-            {
-                return Result<bool>.ValidationError("Provide a claim list for each menu.");
-            }
-
-            string menuId = menuKey.ToString();
-            MenuClaimsRequest? requestedMenu = requestedMenus.FirstOrDefault(x => x.MenuId == menuId);
-            if (requestedMenu is null)
-            {
-                requestedMenu = new MenuClaimsRequest { MenuId = menuId };
-                requestedMenus.Add(requestedMenu);
-            }
-
-            foreach (string value in menu.Claims)
-            {
-                if (string.IsNullOrWhiteSpace(value) || value.Trim().Length > 128 || value.Any(char.IsControl))
-                {
-                    return Result<bool>.ValidationError("Provide a claim value of at most 128 characters with no control characters.");
-                }
-
-                string claimValue = value.Trim();
-                if (!requestedMenu.Claims.Contains(claimValue, StringComparer.OrdinalIgnoreCase))
-                {
-                    requestedMenu.Claims.Add(claimValue);
-                }
-            }
-        }
-
-        string[] menuIds = requestedMenus.Select(x => x.MenuId).ToArray();
-        if (menuIds.Length == 0)
-        {
-            return Result<bool>.Success(false);
-        }
-
-        string[] requestedValues = requestedMenus.SelectMany(x => x.Claims).Select(x => x.ToUpperInvariant()).Distinct().ToArray();
-        List<Menu> menus = await _menuRepo.GetQueryable(x => menuIds.Contains(x.Id))
-            .Include(x => x.MenuClaims.Where(claim => requestedValues.Contains(claim.ClaimValue.ToUpper()))).ToListAsync();
-        List<MenuClaim> selectedClaims = [];
-        foreach (MenuClaimsRequest requestedMenu in requestedMenus)
-        {
-            string menuId = requestedMenu.MenuId;
-            Menu? menu = menus.FirstOrDefault(x => x.Id == menuId);
-            if (menu is null)
-            {
-                return Result<bool>.NotFound($"The menu '{menuId}' does not exist.");
-            }
-
-            if (!menu.Active)
-            {
-                return Result<bool>.ValidationError($"The menu '{menuId}' is inactive.");
-            }
-
-            foreach (string claimValue in requestedMenu.Claims)
-            {
-                IEnumerable<MenuClaim> matchingClaims = menu.MenuClaims.Where(x => string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-                if (!matchingClaims.Any())
-                {
-                    return Result<bool>.ValidationError($"The claim '{claimValue}' is not associated with menu '{menuId}'.");
-                }
-
-                MenuClaim? matchingClaim = matchingClaims.FirstOrDefault(x => x.RoleTypeId == role.RoleTypeId && x.Active)
-                    ?? matchingClaims.FirstOrDefault(x => x.RoleTypeId == role.RoleTypeId);
-                if (matchingClaim is null)
-                {
-                    return Result<bool>.ValidationError($"The menu claim '{claimValue}' does not belong to the specified role type.");
-                }
-
-                if (!matchingClaim.Active)
-                {
-                    return Result<bool>.ValidationError($"The menu claim '{claimValue}' is inactive.");
-                }
-
-                selectedClaims.Add(matchingClaim);
-            }
-        }
-
-        if (selectedClaims.Count == 0)
-        {
-            return Result<bool>.Success(false);
-        }
-
-        if (organisationId is not null)
-        {
-            return await StageOrganisationRoleClaims(role, organisationId, selectedClaims);
-        }
-
-        return await StagePlatformRoleClaims(role, selectedClaims);
-    }
-
-    private async Task<Result<bool>> StagePlatformRoleClaims(ApplicationRole role, List<MenuClaim> selectedClaims)
-    {
-        if (role.Code != SeedingConstants.Roles.SuperAdminCode && selectedClaims.Any(x =>
-            SeedingConstants.Administration.PermissionCodes.Contains(x.ClaimValue, StringComparer.OrdinalIgnoreCase)))
-        {
-            return Result<bool>.ValidationError("Administration claims are reserved for the Super Admin role.");
-        }
-
-        string claimType = SeedingConstants.Administration.ClaimType;
-        string[] menuIds = selectedClaims.Select(x => x.MenuId).Distinct().ToArray();
-        string[] values = selectedClaims.Select(x => x.ClaimValue.ToUpperInvariant()).Distinct().ToArray();
-
-        List<ApplicationRoleClaim> existing = await _roleClaimRepo.GetQueryable(x => x.RoleId == role.Id && x.ClaimType == claimType
-            && (x.MenuId == null || menuIds.Contains(x.MenuId)) && x.ClaimValue != null && values.Contains(x.ClaimValue.ToUpper()), tracking: true).ToListAsync();
-
-        List<ApplicationRoleClaim> additions = [];
-
-        bool reactivated = false;
-        foreach (MenuClaim claim in selectedClaims)
-        {
-            IEnumerable<ApplicationRoleClaim> matches = existing.Where(x => string.Equals(x.ClaimValue, claim.ClaimValue, StringComparison.OrdinalIgnoreCase));
-            if (matches.Any(x => x.Active && (x.MenuId == null || x.MenuId == claim.MenuId)))
-            {
-                continue;
-            }
-
-            ApplicationRoleClaim? inactive = matches.FirstOrDefault(x => x.MenuId == claim.MenuId);
-            if (inactive is not null)
-            {
-                inactive.Active = true;
-                reactivated = true;
-                continue;
-            }
-
-            ApplicationRoleClaim addition = new()
-            {
-                RoleId = role.Id, MenuId = claim.MenuId, ClaimType = claimType, ClaimValue = claim.ClaimValue, Active = true
-            };
-            additions.Add(addition);
-            existing.Add(addition);
-        }
-
-        if (additions.Count > 0)
-        {
-            _roleClaimRepo.AddRange(additions);
-        }
-
-        return Result<bool>.Success(reactivated || additions.Count > 0);
-    }
-
-    private async Task<Result<bool>> StageOrganisationRoleClaims(ApplicationRole role, string organisationId, List<MenuClaim> selectedClaims)
-    {
-        string[] values = selectedClaims.Select(x => x.ClaimValue.ToUpperInvariant()).Distinct().ToArray();
-        List<Permission> permissions = await _unitOfWork.GetRepository<Permission>().GetQueryable(x => values.Contains(x.ClaimValue.ToUpper())).ToListAsync();
-        List<string> permissionIds = [];
-        foreach (string claimValue in selectedClaims.Select(x => x.ClaimValue).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            IEnumerable<Permission> matches = permissions.Where(x => string.Equals(x.ClaimValue, claimValue, StringComparison.OrdinalIgnoreCase));
-            if (!matches.Any())
-            {
-                return Result<bool>.NotFound($"The permission '{claimValue}' does not exist.");
-            }
-
-            Permission? permission = matches.FirstOrDefault(x => x.RoleTypeId == role.RoleTypeId && x.Active)
-                ?? matches.FirstOrDefault(x => x.RoleTypeId == role.RoleTypeId);
-            if (permission is null)
-            {
-                return Result<bool>.ValidationError($"The permission '{claimValue}' does not belong to the specified role type.");
-            }
-
-            if (!permission.Active)
-            {
-                return Result<bool>.ValidationError($"The permission '{claimValue}' is inactive.");
-            }
-
-            permissionIds.Add(permission.Id);
-        }
-
-        List<OrganisationRoleClaim> existing = await _organisationRolePermissionRepo.GetQueryable(x => x.OrganisationId == organisationId
-            && x.RoleId == role.Id && permissionIds.Contains(x.PermissionId), tracking: true).ToListAsync();
-        List<OrganisationRoleClaim> additions = [];
-        bool reactivated = false;
-        foreach (string permissionId in permissionIds)
-        {
-            OrganisationRoleClaim? grant = existing.FirstOrDefault(x => x.PermissionId == permissionId);
-            if (grant is null)
-            {
-                grant = new OrganisationRoleClaim { OrganisationId = organisationId, RoleId = role.Id, PermissionId = permissionId };
-                additions.Add(grant);
-                existing.Add(grant);
-            }
-            else if (!grant.Active)
-            {
-                grant.Active = true;
-                reactivated = true;
-            }
-        }
-
-        if (additions.Count > 0)
-        {
-            _organisationRolePermissionRepo.AddRange(additions);
-        }
-
-        return Result<bool>.Success(reactivated || additions.Count > 0);
-    }
-
 
     private async Task<Result<AddUsersToRoleResponse>> AddOrganisationRoles(AddUsersToRoleRequest request, ApplicationRole role)
     {
@@ -3033,16 +2774,26 @@ public class RoleClaimService : IRoleClaimService
         {
             List<OrganisationMembership> memberships = await _membershipRepo.GetByAsync(x => x.OrganisationId == organisationId && userIds.Contains(x.UserId),
                 orderBy: query => query.OrderByDescending(x => x.Active).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id),
-                include: query => query.Include(x => x.Role), tracking: true);
+                tracking: true);
+
             Dictionary<string, OrganisationMembership> membershipsByUser = memberships.GroupBy(x => x.UserId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase);
+
+            List<string> membershipIds = membershipsByUser.Values.Select(x => x.Id).ToList();
+
+            List<ApplicationUserRole> userRoles = await _userRoleRepo.GetQueryable(
+                x => x.OrganisationMembershipId != null && membershipIds.Contains(x.OrganisationMembershipId), tracking: true)
+                .Include(x => x.Role).ToListAsync();
 
             HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
             List<OrganisationMembership> membershipsToAdd = [];
             List<OrganisationMembership> membershipsToUpdate = [];
+            List<ApplicationUserRole> userRolesToAdd = [];
+            List<ApplicationUserRole> userRolesToUpdate = [];
             List<string> addedUserIds = [];
             List<string> alreadyAssignedUserIds = [];
             List<SkippedUserResponse> skipped = [];
+
             foreach (string userId in request.UserIds)
             {
                 bool duplicateUserId = !processedUserIds.Add(userId);
@@ -3054,16 +2805,48 @@ public class RoleClaimService : IRoleClaimService
 
                 if (!membershipsByUser.TryGetValue(storedUserId, out OrganisationMembership? membership))
                 {
-                    membershipsToAdd.Add(new OrganisationMembership { OrganisationId = organisationId, UserId = storedUserId, RoleId = role.Id });
-                }
-                else if (membership.Active && membership.RoleId == role.Id)
-                {
-                    alreadyAssignedUserIds.Add(storedUserId);
-                    continue;
+                    membership = new OrganisationMembership
+                    {
+                        OrganisationId = organisationId,
+                        UserId = storedUserId
+                    };
+
+                    membershipsToAdd.Add(membership);
+
+                    userRolesToAdd.Add(new ApplicationUserRole
+                    {
+                        UserId = storedUserId,
+                        RoleId = role.Id,
+                        OrganisationMembershipId = membership.Id,
+                        Active = true
+                    });
                 }
                 else
                 {
+                    ApplicationUserRole? userRole = userRoles.Where(x => x.OrganisationMembershipId == membership.Id).SingleOrDefault();
+
+                    if (membership.Active && userRole is { Active: true } && userRole.RoleId == role.Id)
+                    {
+                        alreadyAssignedUserIds.Add(storedUserId);
+                        continue;
+                    }
+
                     membershipsToUpdate.Add(membership);
+
+                    if (userRole is null)
+                    {
+                        userRolesToAdd.Add(new ApplicationUserRole
+                        {
+                            UserId = storedUserId,
+                            RoleId = role.Id,
+                            OrganisationMembershipId = membership.Id,
+                            Active = true
+                        });
+                    }
+                    else
+                    {
+                        userRolesToUpdate.Add(userRole);
+                    }
                 }
 
                 addedUserIds.Add(storedUserId);
@@ -3074,14 +2857,15 @@ public class RoleClaimService : IRoleClaimService
                 return Result<AddUsersToRoleResponse>.Conflict("The role and its role type must both be active.");
             }
 
-            int ownerCount = role.Code == SeedingConstants.Roles.OwnerCode ? 0
-                : membershipsToUpdate.Count(x => x.Active && x.Role.Code == SeedingConstants.Roles.OwnerCode);
-            bool requiresTransaction = ownerCount > 0 || (membershipsToUpdate.Count > 0 && membershipsToAdd.Count > 0);
+            int ownerCount = role.Code == AppConstants.Roles.OwnerCode ? 0
+                : userRolesToUpdate.Count(x => x.Active && x.Role.Code == AppConstants.Roles.OwnerCode
+                    && membershipsToUpdate.Any(m => m.Id == x.OrganisationMembershipId && m.Active));
+
+            bool requiresTransaction = addedUserIds.Count > 0;
             if (requiresTransaction && !_unitOfWork.HasActiveTransaction)
             {
                 return await AssignWithinTransaction(AssignMemberships);
             }
-
 
             if (!await CanReplaceOwners(organisationId, ownerCount))
             {
@@ -3092,7 +2876,6 @@ public class RoleClaimService : IRoleClaimService
             {
                 foreach (OrganisationMembership membership in membershipsToUpdate)
                 {
-                    membership.RoleId = role.Id;
                     membership.Active = true;
                 }
 
@@ -3104,12 +2887,28 @@ public class RoleClaimService : IRoleClaimService
                 await _membershipRepo.AddRangeAsync(membershipsToAdd);
             }
 
+            if (userRolesToUpdate.Count > 0)
+            {
+                foreach (ApplicationUserRole userRole in userRolesToUpdate)
+                {
+                    userRole.RoleId = role.Id;
+                    userRole.Active = true;
+                }
+
+                await _userRoleRepo.UpdateRangeAsync(userRolesToUpdate);
+            }
+
+            if (userRolesToAdd.Count > 0)
+            {
+                await _userRoleRepo.AddRangeAsync(userRolesToAdd);
+            }
+
             return Result<AddUsersToRoleResponse>.Success(new AddUsersToRoleResponse { AddedUserIds = addedUserIds, AlreadyAssignedUserIds = alreadyAssignedUserIds, Skipped = skipped });
         }
     }
 
     private async Task<Result<RemoveUsersFromRoleResponse>> ReplaceOrganisationRoles(RemoveUsersFromRoleRequest request, ApplicationRole oldRole,
-        ApplicationRole newRole, Dictionary<string, string> storedUserIds)
+    ApplicationRole newRole, Dictionary<string, string> storedUserIds)
     {
         if (string.IsNullOrWhiteSpace(request.OrganisationId))
         {
@@ -3123,11 +2922,18 @@ public class RoleClaimService : IRoleClaimService
         }
 
         string[] userIds = storedUserIds.Values.ToArray();
-        Dictionary<string, OrganisationMembership> memberships = await _membershipRepo.GetQueryable(
-            x => x.OrganisationId == organisationId && x.Active && x.RoleId == oldRole.Id && userIds.Contains(x.UserId), tracking: true)
+
+        Dictionary<string, ApplicationUserRole> userRoles = await _userRoleRepo.GetQueryable(
+            x => x.OrganisationMembershipId != null
+            && x.OrganisationMembership!.OrganisationId == organisationId
+            && x.OrganisationMembership.Active
+            && x.Active
+            && x.RoleId == oldRole.Id
+            && userIds.Contains(x.UserId), tracking: true)
             .ToDictionaryAsync(x => x.UserId, StringComparer.OrdinalIgnoreCase);
+
         HashSet<string> processedUserIds = new(StringComparer.OrdinalIgnoreCase);
-        List<OrganisationMembership> membershipsToUpdate = [];
+        List<ApplicationUserRole> userRolesToUpdate = [];
         List<SkippedUserResponse> skipped = [];
 
         foreach (string userId in request.UserIds)
@@ -3141,20 +2947,20 @@ public class RoleClaimService : IRoleClaimService
             {
                 reason = "The user does not exist.";
             }
-            else if (!memberships.TryGetValue(userId, out OrganisationMembership? membership))
+            else if (!userRoles.TryGetValue(userId, out ApplicationUserRole? userRole))
             {
                 reason = "The user does not have the previous role in this organisation.";
             }
             else
             {
-                membershipsToUpdate.Add(membership);
+                userRolesToUpdate.Add(userRole);
                 continue;
             }
 
             skipped.Add(new SkippedUserResponse { UserId = userId, Reason = reason });
         }
 
-        if (membershipsToUpdate.Count == 0)
+        if (userRolesToUpdate.Count == 0)
         {
             return Result<RemoveUsersFromRoleResponse>.Success(new RemoveUsersFromRoleResponse { Skipped = skipped });
         }
@@ -3164,18 +2970,19 @@ public class RoleClaimService : IRoleClaimService
             return Result<RemoveUsersFromRoleResponse>.Conflict("The replacement role and its role type must both be active.");
         }
 
-        if (oldRole.Code == SeedingConstants.Roles.OwnerCode && !await CanReplaceOwners(organisationId, membershipsToUpdate.Count))
+        if (oldRole.Code == AppConstants.Roles.OwnerCode && !await CanReplaceOwners(organisationId, userRolesToUpdate.Count))
         {
             return Result<RemoveUsersFromRoleResponse>.Conflict("The organisation must retain an active Owner.");
         }
 
-        foreach (OrganisationMembership membership in membershipsToUpdate)
+        foreach (ApplicationUserRole userRole in userRolesToUpdate)
         {
-            membership.RoleId = newRole.Id;
+            userRole.RoleId = newRole.Id;
         }
 
-        await _membershipRepo.UpdateRangeAsync(membershipsToUpdate);
-        List<string> updatedUserIds = membershipsToUpdate.Select(x => x.UserId).ToList();
+        await _userRoleRepo.UpdateRangeAsync(userRolesToUpdate);
+
+        List<string> updatedUserIds = userRolesToUpdate.Select(x => x.UserId).ToList();
         return Result<RemoveUsersFromRoleResponse>.Success(new RemoveUsersFromRoleResponse { UpdatedUserIds = updatedUserIds, Skipped = skipped });
     }
 
@@ -3234,28 +3041,31 @@ public class RoleClaimService : IRoleClaimService
 
     private async Task<bool> CanReplaceOwners(string organisationId, int ownerCount)
     {
-        return ownerCount == 0 || (_unitOfWork.HasSerializableTransaction && await _membershipRepo.CountAsync(
-            x => x.OrganisationId == organisationId && x.Active && x.Role.Code == SeedingConstants.Roles.OwnerCode) > ownerCount);
+        return ownerCount == 0 || (_unitOfWork.HasSerializableTransaction && await _userRoleRepo.CountAsync(
+            x => x.OrganisationMembershipId != null
+            && x.OrganisationMembership!.OrganisationId == organisationId
+            && x.OrganisationMembership.Active
+            && x.Active
+            && x.Role.Code == AppConstants.Roles.OwnerCode) > ownerCount);
     }
 
 
     private IQueryable<string> GetRoleIdsWithActiveAssignments(string[] roleIds)
     {
-        IQueryable<string> userRoles = _userRoleRepo.GetQueryable(x => roleIds.Contains(x.RoleId) && x.Active && x.User.Active).Select(x => x.RoleId);
-        IQueryable<string> memberships = _unitOfWork.GetRepository<OrganisationMembership>().GetQueryable(x => roleIds.Contains(x.RoleId) && x.Active).Select(x => x.RoleId);
-        return userRoles.Union(memberships);
-    }
+        IQueryable<string> userRoles = _userRoleRepo.GetQueryable(x => roleIds.Contains(x.RoleId) && x.Active
+            && ((x.OrganisationMembershipId == null && x.User.Active)
+            || (x.OrganisationMembershipId != null && x.OrganisationMembership!.Active))).Select(x => x.RoleId);
 
+        return userRoles.Distinct();
+    }
 
     private IQueryable<string> GetDependentRoleIds(string[] roleIds)
     {
         IQueryable<string> userRoles = _userRoleRepo.GetQueryable(x => roleIds.Contains(x.RoleId)).Select(x => x.RoleId);
-        IQueryable<string> memberships = _unitOfWork.GetRepository<OrganisationMembership>().GetQueryable(x => roleIds.Contains(x.RoleId)).Select(x => x.RoleId);
-        IQueryable<string> claims = _unitOfWork.GetRepository<ApplicationRoleClaim>().GetQueryable(x => roleIds.Contains(x.RoleId)).Select(x => x.RoleId);
 
-        IQueryable<string> organisationPermissions = _organisationRolePermissionRepo.GetQueryable(x => roleIds.Contains(x.RoleId)).Select(x => x.RoleId);
+        IQueryable<string> roleClaims = _roleClaimRepo.GetQueryable(x => roleIds.Contains(x.RoleId)).Select(x => x.RoleId);
 
-        return userRoles.Union(memberships).Union(claims).Union(organisationPermissions);
+        return userRoles.Union(roleClaims);
     }
 
     private void ApplyRoleUpdate(ApplicationRole role, UpdateRoleRequest request, NormalizedRole details, RoleType roleType)
@@ -3289,10 +3099,43 @@ public class RoleClaimService : IRoleClaimService
         return roleType.Active ? null : $"Role type '{roleType.Name} ({roleType.Code})' is inactive.";
     }
 
+    private IQueryable<RoleResponse> QueryRoles(bool? activeFilter, long? roleTypeFilter, string? search)
+    {
+        IQueryable<ApplicationRole> roles = _roleRepo.GetQueryable();
 
-    private static bool IsReservedRole(string name, string code) =>
-        Seed.Foundation.Roles.Any(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase))
-        || string.Equals(code, SeedingConstants.Roles.CustomerCode, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(name, SeedingConstants.Roles.CustomerName, StringComparison.OrdinalIgnoreCase);
+        if (activeFilter is bool active)
+        {
+            roles = roles.Where(x => x.Active == active);
+        }
+
+        if (roleTypeFilter is long roleTypeId)
+        {
+            roles = roles.Where(x => x.RoleTypeId == roleTypeId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string searchTerm = search.Trim();
+            roles = roles.Where(x => x.Name != null && x.Name.Contains(searchTerm));
+        }
+
+        return roles.Select(x => new RoleResponse
+        {
+            Id = x.Id,
+            Name = x.Name ?? string.Empty,
+            Code = x.Code,
+            Description = x.Description,
+            RoleTypeId = x.RoleTypeId,
+            RoleTypeCode = x.RoleType.Code,
+            Active = x.Active,
+            IsSystemDefined = x.IsSystemDefined,
+            ClaimCount = x.RoleClaims.LongCount(),
+            UserCount = x.UserRoles.LongCount()
+        });
+    }
+
+    private static bool IsReservedRole(string name, string code) => AppConstants.Roles.Reserved.Any(x =>
+        string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase) || string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase))
+        || string.Equals(code, AppConstants.UserTypes.CustomerCode, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, AppConstants.UserTypes.CustomerCode, StringComparison.OrdinalIgnoreCase);
 }

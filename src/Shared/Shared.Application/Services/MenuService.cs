@@ -176,18 +176,35 @@ public sealed class MenuService : IMenuService
         return Result<bool>.Success(true);
     }
 
-    public async Task<Result<IEnumerable<string>>> GetMenuItems(List<string> claims)
+    public async Task<Result<IEnumerable<MenuClaimsResponse>>> GetMenuItems(List<ClaimMenuResponse> claims, long roleTypeId)
     {
         _logger.LogDebug("Retrieving menu items.");
 
-        List<string> menuItems = await _menuRepo.GetQueryable(m => m.Active && m.MenuClaims.Any(c => c.Active && claims.Contains(c.ClaimValue)))
+        List<string> claimValues = claims.Select(x => x.Claim).Distinct().ToList();
+
+        List<Menu> menus = await _menuRepo.GetQueryable(m => m.Active
+            && m.MenuClaims.Any(c => c.Active && c.RoleTypeId == roleTypeId && claimValues.Contains(c.ClaimValue)))
+            .Include(m => m.MenuClaims.Where(c => c.Active && c.RoleTypeId == roleTypeId && claimValues.Contains(c.ClaimValue)))
             .OrderBy(m => m.OrderId)
             .ThenBy(m => m.Id)
-            .Select(m => m.Name)
             .ToListAsync();
 
+        List<MenuClaimsResponse> menuItems = menus.Select(m => new MenuClaimsResponse
+        {
+            MenuId = m.Id,
+            Menu = m.Name,
+            Claims = m.MenuClaims.Where(c => claims.Any(x => x.Claim == c.ClaimValue
+                && (x.MenuId == null || x.MenuId == m.Id)))
+                .Select(c => c.ClaimValue)
+                .Distinct()
+                .ToList()
+        })
+        .Where(m => m.Claims.Any())
+        .ToList();
+
         _logger.LogDebug("Retrieved {MenuCount} menu items.", menuItems.Count);
-        return Result<IEnumerable<string>>.Success(menuItems);
+
+        return Result<IEnumerable<MenuClaimsResponse>>.Success(menuItems);
     }
 
     public async Task<Result<bool>> AddMenuClaim(AddClaimsToMenuRequest request)

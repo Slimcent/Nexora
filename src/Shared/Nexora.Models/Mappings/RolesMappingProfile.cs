@@ -1,9 +1,7 @@
 using AutoMapper;
-using Nexora.Models.Constants;
 using Nexora.Models.Dtos.Requests;
 using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Entities.Identity;
-using Nexora.Models.Entities.SubscriptionManagement;
 
 namespace Nexora.Models.Mappings;
 
@@ -16,12 +14,6 @@ public sealed class RolesMappingProfile : Profile
             .ForMember(response => response.RoleTypeCode, options => options.MapFrom(role => role.RoleType.Code))
             .ForMember(response => response.ClaimCount, options => options.Ignore())
             .ForMember(response => response.UserCount, options => options.Ignore());
-
-        CreateMap<Permission, PermissionResponse>()
-            .ForMember(response => response.Code, options => options.MapFrom(permission => permission.ClaimValue))
-            .ForMember(response => response.RoleTypeCode, options => options.MapFrom(permission => permission.RoleType.Code))
-            .ForMember(response => response.ReservedForSuperAdmin, options => options.MapFrom(permission =>
-                SeedingConstants.Administration.PermissionCodes.Contains(permission.ClaimValue, StringComparer.OrdinalIgnoreCase)));
 
         ConfigureWriteMap(CreateMap<CreateRoleRequest, ApplicationRole>());
         ConfigureWriteMap(CreateMap<UpdateRoleRequest, ApplicationRole>());
@@ -42,6 +34,7 @@ public sealed class RolesMappingProfile : Profile
             .ForMember(role => role.CreatedAt, options => options.Ignore())
             .ForMember(role => role.UpdatedAt, options => options.Ignore())
             .ForMember(role => role.RoleClaims, options => options.Ignore())
-            .ForMember(role => role.UserRoles, options => options.Ignore());
+            .ForMember(role => role.UserRoles, options => options.Ignore())
+            .ForMember(role => role.OrganisationInvitations, options => options.Ignore());
     }
 }
