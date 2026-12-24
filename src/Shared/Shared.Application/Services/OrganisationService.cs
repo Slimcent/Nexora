@@ -2,9 +2,9 @@ using AutoMapper;
 using AutoMapper.QueryableExtensions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Nexora.Data.Extensions;
 using Nexora.Data.Interfaces;
 using Nexora.Models.Constants;
 using Nexora.Models.Dtos.Requests;
@@ -201,8 +201,7 @@ public sealed class OrganisationService : IOrganisationService
                 return Result<string>.Success(organisation.Id);
             });
         }
-        catch (Exception exception) when (exception is DbUpdateConcurrencyException || exception.GetBaseException() is SqlException { Number: 1205 }
-            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.GetBaseException() is SqlException { Number: 1205 }))
+        catch (Exception exception) when (exception is DbUpdateConcurrencyException || exception.ContainsSqlServerError(1205))
         {
             return Result<string>.Conflict("A concurrent write conflicted with the organisation status toggle.");
         }
@@ -638,8 +637,9 @@ public sealed class OrganisationService : IOrganisationService
             });
         }
         catch (Exception exception) when (exception is DbUpdateConcurrencyException
-            || exception.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 }
-            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 }))
+            || exception.ContainsSqlServerError(1205)
+            || exception.ContainsSqlServerError(2601)
+            || exception.ContainsSqlServerError(2627))
         {
             return Result<string>.Conflict("A concurrent write conflicted with the organisation membership status toggle.");
         }
@@ -715,8 +715,7 @@ public sealed class OrganisationService : IOrganisationService
             });
         }
         catch (Exception exception) when (exception is DbUpdateConcurrencyException
-            || exception.GetBaseException() is SqlException { Number: 1205 }
-            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.GetBaseException() is SqlException { Number: 1205 }))
+            || exception.ContainsSqlServerError(1205))
         {
             return Result<string>.Conflict("A concurrent write conflicted with leaving the organisation.");
         }

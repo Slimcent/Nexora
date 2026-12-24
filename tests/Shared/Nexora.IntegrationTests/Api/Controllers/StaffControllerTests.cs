@@ -559,4 +559,152 @@ public class StaffControllerTests
         using HttpResponseMessage invalid = await client.GetAsync("/api/staff/get-staff?userId=invalid");
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
+
+    [Theory]
+    [InlineData("create-staffs", "POST")]
+    [InlineData("get-staffs", "GET")]
+    [InlineData("get-staff-statistics", "GET")]
+    public async Task StaffAdministrationRequiresPlatformPermissionAndProcessesAuthorizedRequests(string operation, string method)
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser actor, CreateStaffRequest first) = await PrepareRequest(setup);
+        CreateStaffRequest second = NewRequest();
+        second.Email = "second-staff@example.test";
+        second.RoleId = first.RoleId;
+        second.GenderId = first.GenderId;
+        second.UserTypeId = first.UserTypeId;
+        ApplicationUser customer = await ClaimsControllerTests.AddUser(setup, "staff-organisation-operator");
+        OrganisationMembership membership = new() { Organisation = new Organisation { Name = "Staff boundary" }, User = customer, IsCurrent = true };
+        ApplicationRole owner = await setup.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
+        setup.UserRoles.Add(new ApplicationUserRole { User = customer, Role = owner, OrganisationMembership = membership });
+        setup.UserClaims.Add(new ApplicationUserClaim { User = customer, OrganisationMembership = membership, ClaimType = "permission", ClaimValue = operation });
+        await setup.SaveChangesAsync();
+
+        MethodInfo action = Assert.Single(typeof(StaffController).GetMethods(),
+            x => x.GetCustomAttribute<Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute>()?.Name == operation);
+        Assert.Equal(AuthorizationScope.Platform, action.GetCustomAttribute<global::Shared.Application.Infrastructures.Authorization.AuthorizationScopeAttribute>()?.Scope);
+        RecordingQueue queue = new();
+        WebApplicationBuilder builder = CreateBuilder();
+        builder.Services.AddScoped<NexoraDbContext>(_ => fixture.CreateContext());
+        builder.Services.AddSingleton<IBackgroundTaskQueue>(queue);
+        await using WebApplication app = builder.Build();
+        MapEndpoints(app);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        string url = $"/api/staff/{operation}";
+        async Task<HttpResponseMessage> Send() => method == "POST"
+            ? await client.PostAsJsonAsync(url, new[] { first, second }) : await client.GetAsync(url);
+
+        using HttpResponseMessage anonymous = await Send();
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        await ClaimsControllerTests.Authenticate(app, client, customer, membership.OrganisationId);
+        using HttpResponseMessage organisationDenied = await Send();
+        Assert.Equal(HttpStatusCode.Forbidden, organisationDenied.StatusCode);
+        await ClaimsControllerTests.Authenticate(app, client, actor);
+        using HttpResponseMessage missingGrant = await Send();
+        Assert.Equal(HttpStatusCode.Forbidden, missingGrant.StatusCode);
+
+        setup.UserClaims.Add(new ApplicationUserClaim { User = actor, ClaimType = "permission", ClaimValue = operation });
+        UserClaimBlacklist blacklist = new() { UserId = actor.Id, Claim = operation };
+        setup.UserClaimBlacklist.Add(blacklist);
+        await setup.SaveChangesAsync();
+        using HttpResponseMessage blacklisted = await Send();
+        Assert.Equal(HttpStatusCode.Forbidden, blacklisted.StatusCode);
+        setup.UserClaimBlacklist.Remove(blacklist);
+        actor.Active = false;
+        await setup.SaveChangesAsync();
+        using HttpResponseMessage inactive = await Send();
+        Assert.Equal(HttpStatusCode.Forbidden, inactive.StatusCode);
+        actor.Active = true;
+        await setup.SaveChangesAsync();
+
+        using HttpResponseMessage response = await Send();
+        Assert.Equal(method == "POST" ? HttpStatusCode.Created : HttpStatusCode.OK, response.StatusCode);
+        using System.Text.Json.JsonDocument json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        System.Text.Json.JsonElement data = json.RootElement.GetProperty("data");
+        if (method == "POST")
+        {
+            await AssertStored(setup, first);
+            await AssertStored(setup, second);
+            Assert.Equal(2, queue.Requests.Count);
+            Assert.Equal("2 staff members were created successfully.", data.GetString());
+        }
+        else if (operation == "get-staffs")
+        {
+            Assert.Empty(data.GetProperty("items").EnumerateArray());
+        }
+        else
+        {
+            Assert.Equal(0, data.GetProperty("totalStaff").GetInt64());
+        }
+    }
+
+    [Theory]
+    [InlineData("null", HttpStatusCode.BadRequest)]
+    [InlineData("empty", HttpStatusCode.BadRequest)]
+    [InlineData("null item", HttpStatusCode.BadRequest)]
+    [InlineData("invalid role", HttpStatusCode.BadRequest)]
+    [InlineData("missing role", HttpStatusCode.NotFound)]
+    [InlineData("inactive role", HttpStatusCode.BadRequest)]
+    [InlineData("inactive role type", HttpStatusCode.BadRequest)]
+    [InlineData("organisation role", HttpStatusCode.BadRequest)]
+    [InlineData("protected role", HttpStatusCode.BadRequest)]
+    [InlineData("customer user type", HttpStatusCode.BadRequest)]
+    [InlineData("duplicate email", HttpStatusCode.Conflict)]
+    public async Task CreateStaffsRejectsInvalidBatchesWithoutUsersEmailsOrSuccessfulAudits(string scenario, HttpStatusCode expected)
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser actor, CreateStaffRequest first) = await PrepareRequest(setup);
+        CreateStaffRequest second = NewRequest();
+        second.Email = "later-account@example.test";
+        second.RoleId = first.RoleId;
+        second.GenderId = first.GenderId;
+        second.UserTypeId = first.UserTypeId;
+        switch (scenario)
+        {
+            case "invalid role": second.RoleId = "bad-guid"; break;
+            case "missing role": second.RoleId = Guid.NewGuid().ToString(); break;
+            case "inactive role":
+                await setup.Roles.Where(x => x.Id == first.RoleId).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Active, false));
+                break;
+            case "inactive role type":
+                long id = await setup.Roles.Where(x => x.Id == first.RoleId).Select(x => x.RoleTypeId).SingleAsync();
+                await setup.RoleTypes.Where(x => x.Id == id).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Active, false));
+                break;
+            case "organisation role": second.RoleId = await setup.Roles.Where(x => x.Code == SeedingConstants.Roles.OwnerCode).Select(x => x.Id).SingleAsync(); break;
+            case "protected role": second.RoleId = await setup.Roles.Where(x => x.Code == SeedingConstants.Roles.SuperAdminCode).Select(x => x.Id).SingleAsync(); break;
+            case "customer user type": second.UserTypeId = checked((int)await setup.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync()); break;
+            case "duplicate email": second.Email = first.Email.ToUpperInvariant(); break;
+        }
+
+        setup.UserClaims.Add(new ApplicationUserClaim { User = actor, ClaimType = "permission", ClaimValue = "create-staffs" });
+        await setup.SaveChangesAsync();
+        int auditsBefore = await setup.AuditTrails.CountAsync();
+        RecordingQueue queue = new();
+        WebApplicationBuilder builder = CreateBuilder();
+        builder.Services.AddSingleton<IBackgroundTaskQueue>(queue);
+        builder.Services.AddScoped<NexoraDbContext>(_ => fixture.CreateContext());
+        await using WebApplication app = builder.Build();
+        MapEndpoints(app);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        await ClaimsControllerTests.Authenticate(app, client, actor);
+        string payload = scenario switch
+        {
+            "null" => "null",
+            "empty" => "[]",
+            "null item" => "[null]",
+            _ => System.Text.Json.JsonSerializer.Serialize(new[] { first, second })
+        };
+        using StringContent content = new(payload, System.Text.Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await client.PostAsync("/api/staff/create-staffs", content);
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Equal(1, await setup.Users.CountAsync());
+        Assert.False(await setup.Staff.AnyAsync());
+        Assert.False(await setup.UserRoles.AnyAsync());
+        Assert.Equal(auditsBefore, await setup.AuditTrails.CountAsync());
+        Assert.Empty(queue.Requests);
+    }
 }

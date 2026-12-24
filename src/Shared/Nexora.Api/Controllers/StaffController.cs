@@ -8,13 +8,14 @@ using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Enums;
 using Nexora.Models.Results;
 using Shared.Application.Infrastructures.Authorization;
-using Shared.Application.Services;
+using Shared.Application.Interfaces;
+using Nexora.Models.Pagination;
 
 namespace Nexora.Api.Controllers;
 
 [ApiController]
 [Route("api/staff")]
-public sealed class StaffController(StaffService staffService) : BaseController
+public sealed class StaffController(IStaffService staffService) : BaseController
 {
     [Authorize(Policy = "Authorization")]
     [AuthorizationScope(AuthorizationScope.Platform)]
@@ -53,6 +54,36 @@ public sealed class StaffController(StaffService staffService) : BaseController
     public async Task<IActionResult> GetStaff([FromQuery] GetStaffRequest request)
     {
         Result<StaffDetailsResponse> result = await staffService.GetStaff(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize(Policy = "Authorization")]
+    [AuthorizationScope(AuthorizationScope.Platform)]
+    [HttpPost("create-staffs", Name = "create-staffs")]
+    [ApiDocumentation(StaffDocumentationKeys.CreateStaffs)]
+    public async Task<IActionResult> CreateStaffs([FromBody] List<CreateStaffRequest> request)
+    {
+        Result<string> result = await staffService.CreateStaffs(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize(Policy = "Authorization")]
+    [AuthorizationScope(AuthorizationScope.Platform)]
+    [HttpGet("get-staffs", Name = "get-staffs")]
+    [ApiDocumentation(StaffDocumentationKeys.GetStaffs)]
+    public async Task<IActionResult> GetStaffs([FromQuery] GetStaffsRequest request)
+    {
+        Result<PagedResponse<StaffDetailsResponse>> result = await staffService.GetStaffs(request);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize(Policy = "Authorization")]
+    [AuthorizationScope(AuthorizationScope.Platform)]
+    [HttpGet("get-staff-statistics", Name = "get-staff-statistics")]
+    [ApiDocumentation(StaffDocumentationKeys.GetStaffStatistics)]
+    public async Task<IActionResult> GetStaffStatistics()
+    {
+        Result<StaffStatisticsResponse> result = await staffService.GetStaffStatistics();
         return result.ToActionResult(HttpContext);
     }
 }

@@ -2,6 +2,7 @@
 using Nexora.Models.Dtos.Requests;
 using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Entities.Identity;
+using Nexora.Models.Pagination;
 using Nexora.Models.Results;
 
 namespace Shared.Application.Interfaces
@@ -19,5 +20,12 @@ namespace Shared.Application.Interfaces
         Task<int> DeleteUnconfirmedUsers(int retentionDays);
         Task<Result<string>> CreateUser(CreateUserRequest request, Func<ApplicationUser, ApplicationRole, UserType, Result<bool>> configureUser);
         Task<Result<LoggedInUserResponse>> GenerateUserSession(ApplicationUser user, ApplicationUserRole userRole);
+        Task<Result<string>> UnlockUser(GetUserRequest request);
+        Task<Result<UnlockUsersResponse>> UnlockUsers(UnlockUsersRequest request);
+        Task<Result<UserResponse>> GetUser(GetUserRequest request);
+        Task<Result<string>> ToggleUserStatus(GetUserRequest request);
+        Task<Result<ToggleUsersStatusResponse>> ToggleUsersStatus(ToggleUsersStatusRequest request);
+        Task<Result<PagedResponse<UserResponse>>> GetUsers(GetUsersRequest request);
+        Task<Result<UserStatisticsResponse>> GetUserStatistics();
     }
 }

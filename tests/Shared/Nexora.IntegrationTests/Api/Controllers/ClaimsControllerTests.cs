@@ -61,6 +61,16 @@ public class ClaimsControllerTests
         ("GET", "/api/organisation/get-organisation-member", "get-organisation-member"),
         ("PATCH", "/api/organisation/toggle-organisation-member-status", "toggle-organisation-member-status"),
         ("PATCH", "/api/organisation/leave-organisation", "leave-organisation"),
+        ("POST", "/api/staff/create-staffs", "create-staffs"),
+        ("GET", "/api/staff/get-staffs", "get-staffs"),
+        ("GET", "/api/staff/get-staff-statistics", "get-staff-statistics"),
+        ("GET", "/api/user/get-users", "get-users"),
+        ("GET", "/api/user/get-user", "get-user"),
+        ("GET", "/api/user/get-user-statistics", "get-user-statistics"),
+        ("PATCH", "/api/user/toggle-user-status", "toggle-user-status"),
+        ("PATCH", "/api/user/toggle-users-status", "toggle-users-status"),
+        ("PATCH", "/api/user/unlock-user", "unlock-user"),
+        ("PATCH", "/api/user/unlock-users", "unlock-users"),
         ("GET", "/api/organisation/get-organisation-statistics", "get-organisation-statistics"),
         ("GET", "/api/organisation/get-user-organisations", "get-user-organisations"),
         ("PATCH", "/api/organisation/select-organisation", "select-organisation"),
@@ -221,7 +231,7 @@ public class ClaimsControllerTests
             using HttpResponseMessage rejected = await client.SendAsync(anonymous);
             Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
         }
-        Assert.Equal(62, protectedCount);
+        Assert.Equal(72, protectedCount);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-test-token");
         using HttpResponseMessage invalidToken = await client.GetAsync("/api/claims/get-route-names");
@@ -495,7 +505,7 @@ public class ClaimsControllerTests
 
     private static IEnumerable<string> GetPermissionCodes()
     {
-        return ["activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "leave-organisation", "get-organisation-statistics"];
+        return ["activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "leave-organisation", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"];
     }
 
     public class ServiceProbe : DispatchProxy

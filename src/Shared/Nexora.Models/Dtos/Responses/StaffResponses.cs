@@ -36,3 +36,17 @@ public sealed class StaffRoleResponse
     public string Code { get; set; } = string.Empty;
     public bool Active { get; set; }
 }
+
+public class StaffStatisticsResponse
+{
+    public long TotalStaff { get; set; }
+    public long ActiveStaff { get; set; }
+    public long InactiveStaff { get; set; }
+    public long ActiveStaffAccounts { get; set; }
+    public long InactiveStaffAccounts { get; set; }
+    public long TotalSuperAdmins { get; set; }
+    public long TotalSupportStaff { get; set; }
+    public long StaffRegisteredToday { get; set; }
+    public long StaffRegisteredThisMonth { get; set; }
+    public long StaffRegisteredThisYear { get; set; }
+}

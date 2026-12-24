@@ -290,4 +290,33 @@ public class SeedApplicationDataTests
 
     private static Task UnexpectedExecution(SeedBatch batch, Seed seed, CancellationToken token) =>
         throw new InvalidOperationException("The seed operation should have been skipped.");
+
+    [Fact]
+    public async Task StaffAndUserManagementPermissionsAreSeededOnceForPlatformSuperAdmin()
+    {
+        using SqliteTestDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        string[] names = ["create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"];
+        await SeedApplicationData.EnsurePopulated(context);
+        await SeedApplicationData.EnsurePopulated(context);
+
+        List<ApplicationRoleClaim> grants = await context.RoleClaims.Include(x => x.Role)
+            .Where(x => names.Contains(x.ClaimValue!)).ToListAsync();
+        Assert.Equal(names.Order(), grants.Select(x => x.ClaimValue).Order());
+        Assert.All(grants, x =>
+        {
+            Assert.True(x.Active);
+            Assert.Equal(SeedingConstants.Administration.ClaimType, x.ClaimType);
+            Assert.Equal(SeedingConstants.Roles.SuperAdminCode, x.Role!.Code);
+        });
+        List<Nexora.Models.Entities.Menus.MenuClaim> menuClaims = await context.MenuClaims.Include(x => x.RoleType).Include(x => x.Menu)
+            .Where(x => names.Contains(x.ClaimValue)).ToListAsync();
+        Assert.Equal(names.Order(), menuClaims.Select(x => x.ClaimValue).Order());
+        Assert.All(menuClaims, x =>
+        {
+            Assert.Equal(SeedingConstants.RoleTypes.PlatformCode, x.RoleType.Code);
+            Assert.Equal(SeedingConstants.Administration.MenuName, x.Menu.Name);
+        });
+        Assert.Equal(1, await context.SeedHistory.CountAsync(x => x.Code == SeedingConstants.Operations.StaffAndUserManagementPermissionsV1.Code && x.Version == 1));
+    }
 }

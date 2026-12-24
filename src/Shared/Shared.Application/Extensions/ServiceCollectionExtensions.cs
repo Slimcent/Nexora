@@ -20,6 +20,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddSharedServices(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddDataProtection();
+        services.AddHttpContextAccessor();
 
         services.ConfigureValidation();
         services.ConfigureMapping();
@@ -52,6 +53,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAuditTrailService, AuditTrailService>();
         services.AddScoped<IRefreshTokenService, RefreshTokenService>();
         services.AddScoped<StaffService>();
+        services.AddScoped<IStaffService>(provider => provider.GetRequiredService<StaffService>());
         services.AddScoped<IOrganisationService, OrganisationService>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddScoped<SendCreateUserEmailTask>();

@@ -1,7 +1,8 @@
-using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
 using Nexora.Models.Interfaces;
 using Nexora.Models.ModelBinding;
+using Nexora.Models.Pagination;
+using System.ComponentModel.DataAnnotations;
 
 namespace Nexora.Models.Dtos.Requests;
 
@@ -125,4 +126,33 @@ public class LoginRequest
 {
     public string Email { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
+}
+
+public class GetUsersRequest : RequestParameters
+{
+    public long? UserTypeId { get; set; }
+    public string? RoleId { get; set; }
+    public long? RoleTypeId { get; set; }
+    public string? OrganisationId { get; set; }
+    public long? GenderId { get; set; }
+    public bool? Active { get; set; }
+    public bool? EmailConfirmed { get; set; }
+    public string? StartDate { get; set; }
+    public string? EndDate { get; set; }
+}
+
+public class GetUserRequest
+{
+    [ModelBinder(BinderType = typeof(SingleQueryValueBinder))]
+    public string UserId { get; set; } = string.Empty;
+}
+
+public class ToggleUsersStatusRequest
+{
+    public List<string> UserIds { get; set; } = [];
+}
+
+public class UnlockUsersRequest
+{
+    public List<string> UserIds { get; set; } = [];
 }

@@ -1,9 +1,11 @@
 using System.Data.Common;
+using System.Reflection;
 using AutoMapper;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -13,6 +15,7 @@ using Nexora.Caching.Extensions;
 using Nexora.Caching.Interfaces;
 using Nexora.Data.Context;
 using Nexora.Data.DependencyInjection;
+using Nexora.Data.Extensions;
 using Nexora.Data.Interfaces;
 using Nexora.IntegrationTests.Data.Context;
 using Nexora.Models.Constants;
@@ -31,11 +34,112 @@ using Shared.Application.Extensions;
 using Shared.Application.Interfaces;
 using Shared.Application.Services;
 using Xunit;
+using SqlServerFact = Nexora.IntegrationTests.Data.SeedData.SqlServerSeedApplicationDataTests.SqlServerFactAttribute;
+using SqlServerTheory = Nexora.IntegrationTests.Data.SeedData.SqlServerSeedApplicationDataTests.SqlServerTheoryAttribute;
 
 namespace Nexora.IntegrationTests.Shared.Application.Services;
 
 public class RoleClaimServiceTests
 {
+    [SqlServerTheory]
+    [InlineData(2601)]
+    [InlineData(2627)]
+    [InlineData(1205)]
+    [InlineData(50000)]
+    public async Task RoleConflictsRecognizeSecondarySqlErrorsThroughNestedAggregateBranches(int number)
+    {
+        SqlConnectionStringBuilder connection = new(Environment.GetEnvironmentVariable(SqlServerFact.ConnectionSetting))
+        {
+            InitialCatalog = "tempdb",
+            MultipleActiveResultSets = false
+        };
+        Assert.StartsWith("(localdb)\\", connection.DataSource, StringComparison.OrdinalIgnoreCase);
+        Assert.True(string.IsNullOrEmpty(connection.AttachDBFilename));
+        await using SqlConnection sql = new(connection.ConnectionString);
+        await sql.OpenAsync();
+        await using SqlCommand command = sql.CreateCommand();
+        string secondary = number switch
+        {
+            2601 => "CREATE TABLE #RoleIndex (Id int NOT NULL); CREATE UNIQUE INDEX IX_RoleIndex ON #RoleIndex(Id); INSERT INTO #RoleIndex VALUES (1), (1);",
+            2627 => "CREATE TABLE #RoleKey (Id int NOT NULL PRIMARY KEY); INSERT INTO #RoleKey VALUES (1), (1);",
+            _ => "RAISERROR (N'Unrelated secondary SQL error.', 16, 1);"
+        };
+        command.CommandText = "SET NOCOUNT ON; RAISERROR (N'Unrelated primary SQL error.', 16, 1); " + secondary;
+        SqlException sqlError = number == 1205
+            ? await CreateDeadlockWithLeadingSqlError(sql)
+            : await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync());
+        Assert.Equal(50000, sqlError.Number);
+        Assert.Contains(sqlError.Errors.Cast<SqlError>().Skip(1), error => error.Number == number);
+
+        DbUpdateException failure = new("Database write failed.", new AggregateException(new InvalidOperationException("Unrelated branch."),
+            new InvalidOperationException("Wrapped provider failure.", new AggregateException(new ArgumentException("Other branch."), sqlError))));
+        Assert.True(failure.ContainsSqlServerError(number));
+        Assert.False(failure.ContainsSqlServerError(547));
+
+        MethodInfo classifier = Assert.IsAssignableFrom<MethodInfo>(typeof(RoleClaimService).GetMethod("IsRoleClaimWriteConflict", BindingFlags.Static | BindingFlags.NonPublic));
+        Assert.Equal(number != 50000, Assert.IsType<bool>(classifier.Invoke(null, [failure])));
+        Assert.True(Assert.IsType<bool>(classifier.Invoke(null, [new AggregateException(new InvalidOperationException(), new DbUpdateConcurrencyException())])));
+        Assert.False(Assert.IsType<bool>(classifier.Invoke(null, [new AggregateException(new InvalidOperationException(), new TimeoutException())])));
+
+        if (number != 1205)
+        {
+            using SqliteTestDatabase database = new();
+            await using ServiceProvider provider = CreateProvider(database, services =>
+                services.AddScoped<NexoraDbContext>(_ => database.CreateContext(interceptors: [new RejectRoleSave(failure)])));
+            await using AsyncServiceScope scope = provider.CreateAsyncScope();
+            IRoleClaimService service = scope.ServiceProvider.GetRequiredService<IRoleClaimService>();
+            CreateRoleRequest request = NewRole(database, "Nested SQL role", "NESTED_SQL_ROLE");
+
+            if (number is 2601 or 2627)
+            {
+                Assert.Equal(ResultStatus.Conflict, (await service.CreateRole(request)).Status);
+            }
+            else
+            {
+                Assert.Same(failure, await Assert.ThrowsAsync<DbUpdateException>(() => service.CreateRole(request)));
+            }
+
+            await using NexoraDbContext reader = database.CreateContext();
+            Assert.False(await reader.Roles.AnyAsync(x => x.Code == "NESTED_SQL_ROLE"));
+        }
+    }
+
+    private static async Task<SqlException> CreateDeadlockWithLeadingSqlError(SqlConnection victim)
+    {
+        string table = $"[##RoleConflict_{Guid.NewGuid():N}]";
+        await using SqlCommand first = victim.CreateCommand();
+        first.CommandText = $"SET DEADLOCK_PRIORITY LOW; CREATE TABLE {table} (Id int NOT NULL PRIMARY KEY, Value int NOT NULL); INSERT INTO {table} VALUES (1, 0), (2, 0);";
+        await first.ExecuteNonQueryAsync();
+
+        await using SqlConnection survivor = new(victim.ConnectionString);
+        await survivor.OpenAsync();
+        await using SqlTransaction victimTransaction = (SqlTransaction)await victim.BeginTransactionAsync();
+        await using SqlTransaction survivorTransaction = (SqlTransaction)await survivor.BeginTransactionAsync();
+        first.Transaction = victimTransaction;
+        first.CommandText = $"UPDATE {table} WITH (ROWLOCK) SET Value = 1 WHERE Id = 1;";
+        await first.ExecuteNonQueryAsync();
+        await using SqlCommand second = survivor.CreateCommand();
+        second.Transaction = survivorTransaction;
+        second.CommandText = $"UPDATE {table} WITH (ROWLOCK) SET Value = 1 WHERE Id = 2;";
+        await second.ExecuteNonQueryAsync();
+
+        first.CommandText = $"RAISERROR (N'Unrelated primary SQL error.', 16, 1); UPDATE {table} WITH (ROWLOCK) SET Value = 2 WHERE Id = 2;";
+        second.CommandText = $"UPDATE {table} WITH (ROWLOCK) SET Value = 2 WHERE Id = 1;";
+        Task<int> victimWrite = first.ExecuteNonQueryAsync();
+        Task<int> survivorWrite = second.ExecuteNonQueryAsync();
+        SqlException error = await Assert.ThrowsAsync<SqlException>(() => victimWrite);
+        await survivorWrite;
+        await survivorTransaction.RollbackAsync();
+        return error;
+    }
+
+    private sealed class RejectRoleSave(DbUpdateException failure) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default) => ValueTask.FromException<InterceptionResult<int>>(failure);
+    }
+
+
     [Fact]
     public async Task RegisteredValidatorsApplyRulesForTheRequestedOperation()
     {

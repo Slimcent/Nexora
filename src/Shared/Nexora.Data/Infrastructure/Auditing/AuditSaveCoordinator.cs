@@ -57,7 +57,7 @@ internal sealed class AuditSaveCoordinator
         }
         catch (Exception failure)
         {
-            Exception? rollbackError = CaptureCleanupError(transaction.Rollback);
+            Exception? rollbackError = EndedByDeadlock(transaction, failure) ? null : CaptureCleanupError(transaction.Rollback);
             Exception? closeError = rollbackError is null ? null : CaptureCleanupError(() => MarkUnsafeAndGetConnection(transaction).Close());
             Exception? disposeError = CaptureCleanupError(transaction.Dispose);
             HandleFailedSave(transaction, failure, rollbackError, closeError, disposeError);
@@ -96,7 +96,7 @@ internal sealed class AuditSaveCoordinator
         }
         catch (Exception failure)
         {
-            Exception? rollbackError = await CaptureCleanupErrorAsync(transaction.RollbackAsync);
+            Exception? rollbackError = EndedByDeadlock(transaction, failure) ? null : await CaptureCleanupErrorAsync(transaction.RollbackAsync);
             Exception? closeError = rollbackError is null
                 ? null : await CaptureCleanupErrorAsync(() => new ValueTask(MarkUnsafeAndGetConnection(transaction).CloseAsync()));
             Exception? disposeError = await CaptureCleanupErrorAsync(transaction.DisposeAsync);
@@ -185,6 +185,18 @@ internal sealed class AuditSaveCoordinator
         {
             _context.ChangeTracker.AcceptAllChanges();
         }
+    }
+
+    private bool EndedByDeadlock(AuditTransaction transaction, Exception failure)
+    {
+        if (!failure.ContainsSqlServerError(1205))
+        {
+            return false;
+        }
+
+        // SQL Server already rolled back the victim transaction and discarded its savepoints.
+        _unsafeTransactionId = transaction.Transaction.TransactionId;
+        return true;
     }
 
     private DbConnection MarkUnsafeAndGetConnection(AuditTransaction transaction)

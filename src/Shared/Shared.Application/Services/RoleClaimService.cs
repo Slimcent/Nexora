@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
 using Nexora.Caching.Interfaces;
+using Nexora.Data.Extensions;
 using Nexora.Data.Interfaces;
 using Nexora.Data.Pagination;
 using Nexora.Models.Configurations;
@@ -138,7 +139,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = await _roleManager.CreateAsync(role);
         }
-        catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
+        catch (DbUpdateException exception) when (exception.ContainsSqlServerError(2601) || exception.ContainsSqlServerError(2627))
         {
             _unitOfWork.DiscardChanges();
             _logger.LogWarning("A competing write prevented creation of role {RoleName}.", details.Name);
@@ -283,7 +284,7 @@ public class RoleClaimService : IRoleClaimService
                 return Result<CreateRolesResponse>.Created(new CreateRolesResponse { Created = created, Skipped = skipped });
             });
         }
-        catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
+        catch (DbUpdateException exception) when (exception.ContainsSqlServerError(2601) || exception.ContainsSqlServerError(2627))
         {
             result = Result<CreateRolesResponse>.Conflict("A competing write created a role with the same name or code.");
         }
@@ -369,7 +370,7 @@ public class RoleClaimService : IRoleClaimService
                 _unitOfWork.DiscardChanges();
                 return Result<RoleResponse>.Conflict("The role changed during the update.");
             }
-            catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
+            catch (DbUpdateException exception) when (exception.ContainsSqlServerError(2601) || exception.ContainsSqlServerError(2627))
             {
                 _unitOfWork.DiscardChanges();
                 return Result<RoleResponse>.Conflict("A role with the same name or code already exists.");
@@ -492,7 +493,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = Result<UpdateRolesResponse>.Conflict("One or more roles changed during the update.");
         }
-        catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 or 1205 })
+        catch (DbUpdateException exception) when (exception.ContainsSqlServerError(2601) || exception.ContainsSqlServerError(2627) || exception.ContainsSqlServerError(1205))
         {
             result = Result<UpdateRolesResponse>.Conflict("A competing write prevented the bulk role update.");
         }
@@ -562,7 +563,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = Result<bool>.Conflict("The role changed during deletion.");
         }
-        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.InnerException is SqlException { Number: 1205 })
+        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.ContainsSqlServerError(1205))
         {
             result = Result<bool>.Conflict("The role could not be deleted because a database write conflicted.");
         }
@@ -657,7 +658,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = Result<DeleteRolesResponse>.Conflict("One or more roles changed during deletion.");
         }
-        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.InnerException is SqlException { Number: 1205 })
+        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.ContainsSqlServerError(1205))
         {
             result = Result<DeleteRolesResponse>.Conflict("The role deletion batch conflicted with a database write.");
         }
@@ -732,7 +733,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = Result<bool>.Conflict("The role changed during the toggle.");
         }
-        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.InnerException is SqlException { Number: 1205 })
+        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.ContainsSqlServerError(1205))
         {
             result = Result<bool>.Conflict("A database write conflicted with the role toggle.");
         }
@@ -835,7 +836,7 @@ public class RoleClaimService : IRoleClaimService
         {
             result = Result<ToggleRolesResponse>.Conflict("One or more roles changed during the toggle.");
         }
-        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.InnerException is SqlException { Number: 1205 })
+        catch (Exception exception) when (exception is DbUpdateException or DbException || exception.ContainsSqlServerError(1205))
         {
             result = Result<ToggleRolesResponse>.Conflict("A database write conflicted with the bulk role toggle.");
         }
@@ -2745,7 +2746,7 @@ public class RoleClaimService : IRoleClaimService
 
     private static bool IsRoleClaimWriteConflict(Exception exception) => exception switch
     {
-        SqlException { Number: 1205 or 2601 or 2627 } => true,
+        SqlException sql when sql.ContainsSqlServerError(1205) || sql.ContainsSqlServerError(2601) || sql.ContainsSqlServerError(2627) => true,
         DbUpdateConcurrencyException => true,
         AggregateException aggregate => aggregate.InnerExceptions.Any(IsRoleClaimWriteConflict),
         { InnerException: Exception inner } => IsRoleClaimWriteConflict(inner),
@@ -3030,9 +3031,7 @@ public class RoleClaimService : IRoleClaimService
                 return result;
             });
         }
-        catch (Exception exception) when (exception is SqlException { Number: 1205 }
-            || exception.InnerException is SqlException { Number: 1205 }
-            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.InnerException is SqlException { Number: 1205 }))
+        catch (Exception exception) when (exception.ContainsSqlServerError(1205))
         {
             return Result<T>.Conflict("A concurrent write prevented the organisation role assignment.");
         }

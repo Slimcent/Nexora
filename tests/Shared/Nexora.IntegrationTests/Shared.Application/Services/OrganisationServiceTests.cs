@@ -806,4 +806,120 @@ public sealed class OrganisationServiceTests
             await setup.Database.EnsureDeletedAsync();
         }
     }
+
+    [SqlServerTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ConcurrentAccountAndMembershipWritesPreserveAnEligibleOwner(bool bulk, bool leaving)
+    {
+        SqlConnectionStringBuilder connection = new(Environment.GetEnvironmentVariable(SqlServerFact.ConnectionSetting))
+        {
+            InitialCatalog = $"NexoraCrossOwnerWrites_{Guid.NewGuid():N}",
+            MultipleActiveResultSets = false
+        };
+        DbContextOptions<NexoraDbContext> options = new DbContextOptionsBuilder<NexoraDbContext>().UseSqlServer(connection.ConnectionString).Options;
+        await using NexoraDbContext setup = new(options);
+        try
+        {
+            await setup.Database.MigrateAsync();
+            await SeedApplicationData.EnsurePopulated(setup);
+            ApplicationUser firstOwner = await ClaimsControllerTests.AddUser(setup, "account-owner");
+            ApplicationUser secondOwner = await ClaimsControllerTests.AddUser(setup, "membership-owner");
+            ApplicationRole owner = await setup.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
+            Organisation organisation = new() { Name = "Concurrent ownership" };
+            OrganisationMembership accountMembership = new() { Organisation = organisation, User = firstOwner };
+            OrganisationMembership target = new() { Organisation = organisation, User = secondOwner, IsCurrent = true };
+            setup.UserRoles.AddRange(
+                new ApplicationUserRole { User = firstOwner, Role = owner, OrganisationMembership = accountMembership },
+                new ApplicationUserRole { User = secondOwner, Role = owner, OrganisationMembership = target });
+            await setup.SaveChangesAsync();
+            int audits = await setup.AuditTrails.CountAsync();
+
+            ToggleReadGate gate = new("AspNetUsers", transactionalOnly: true, alternativeTable: "OrganisationMemberships");
+            DbContextOptions<NexoraDbContext> gated = new DbContextOptionsBuilder<NexoraDbContext>(options).AddInterceptors(gate).Options;
+            await using WebApplication app = CreateApp(new RecordingQueue(), builder => builder.Services.AddScoped(_ => new NexoraDbContext(gated)));
+            await using AsyncServiceScope accountScope = app.Services.CreateAsyncScope();
+            await using AsyncServiceScope membershipScope = app.Services.CreateAsyncScope();
+            SetOrganisationContext(accountScope.ServiceProvider, secondOwner.Id, organisation.Id);
+            IUserService users = accountScope.ServiceProvider.GetRequiredService<IUserService>();
+            IOrganisationService organisations = membershipScope.ServiceProvider.GetRequiredService<IOrganisationService>();
+
+            async Task<bool> ToggleAccount()
+            {
+                if (bulk)
+                {
+                    Result<ToggleUsersStatusResponse> result = await users.ToggleUsersStatus(new ToggleUsersStatusRequest { UserIds = [firstOwner.Id] });
+                    if (result.Status == ResultStatus.Conflict)
+                    {
+                        return false;
+                    }
+
+                    Assert.True(result.IsSuccess);
+                    ToggleUsersStatusResponse response = Assert.IsType<ToggleUsersStatusResponse>(result.Value);
+                    if (response.Toggled.Count == 0)
+                    {
+                        SkippedUserResponse skipped = Assert.Single(response.Skipped);
+                        Assert.Equal(firstOwner.Id, skipped.UserId);
+                        Assert.Contains("only eligible active Owner", skipped.Reason);
+                        return false;
+                    }
+
+                    Assert.Equal(firstOwner.Id, Assert.Single(response.Toggled).UserId);
+                    Assert.Empty(response.Skipped);
+                    return true;
+                }
+
+                Result<string> single = await users.ToggleUserStatus(new GetUserRequest { UserId = firstOwner.Id });
+                Assert.True(single.IsSuccess || single.Status == ResultStatus.Conflict);
+                if (single.IsSuccess)
+                {
+                    Assert.Equal(firstOwner.Id, single.Value);
+                }
+                return single.IsSuccess;
+            }
+
+            Task<bool> account = ToggleAccount();
+            Task<Result<string>> membership = leaving
+                ? organisations.LeaveOrganisation(new GetOrganisationRequest { OrganisationId = organisation.Id })
+                : organisations.ToggleOrganisationMemberStatus(new GetOrganisationMemberRequest { OrganisationId = organisation.Id, MembershipId = target.Id });
+            try
+            {
+                await gate.BothRead.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                gate.Release.TrySetResult();
+                await Task.WhenAll(account, membership).WaitAsync(TimeSpan.FromSeconds(45));
+            }
+
+            bool accountCommitted = await account;
+            Result<string> membershipResult = await membership;
+            Assert.True(membershipResult.IsSuccess || membershipResult.Status == ResultStatus.Conflict);
+            Assert.NotEqual(accountCommitted, membershipResult.IsSuccess);
+            if (membershipResult.IsSuccess)
+            {
+                Assert.Equal(leaving ? organisation.Id : target.Id, membershipResult.Value);
+            }
+
+            await using NexoraDbContext reader = new(options);
+            Assert.Equal(!accountCommitted, await reader.Users.Where(x => x.Id == firstOwner.Id).Select(x => x.Active).SingleAsync());
+            OrganisationMembership stored = await reader.OrganisationMemberships.SingleAsync(x => x.Id == target.Id);
+            Assert.Equal(!membershipResult.IsSuccess, stored.Active);
+            Assert.Equal(!membershipResult.IsSuccess, stored.IsCurrent);
+            Assert.True(await reader.OrganisationMemberships.AnyAsync(x => x.Id == accountMembership.Id && x.Active));
+            Assert.True(await reader.Users.AnyAsync(x => x.Id == secondOwner.Id && x.Active));
+            Assert.Equal(1, await reader.UserRoles.CountAsync(x => x.RoleId == owner.Id && x.Active && x.User.Active &&
+                x.OrganisationMembership!.OrganisationId == organisation.Id && x.OrganisationMembership.Active
+                && x.Role.Active && x.Role.RoleType.Active));
+            string changedId = accountCommitted ? firstOwner.Id : target.Id;
+            Assert.Equal(audits + 1, await reader.AuditTrails.CountAsync());
+            Assert.Equal(1, await reader.AuditTrails.CountAsync(x => x.EntityId == changedId && x.EventName == AppConstants.Auditing.UpdatedEvent));
+        }
+        finally
+        {
+            await setup.Database.EnsureDeletedAsync();
+        }
+    }
 }

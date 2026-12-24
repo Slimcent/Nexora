@@ -18,6 +18,7 @@ namespace Nexora.Api.Documentation.Definitions
             AddOperations(operations, MenuDocumentation.Operations);
 
             AddOperations(operations, StaffDocumentation.Operations);
+            AddOperations(operations, UserDocumentation.Operations);
             AddOperations(operations, OrganisationDocumentation.Operations);
 
             AddOperations(operations, AuthenticationDocumentation.Operations);

@@ -167,6 +167,13 @@ internal static class SeedAdministrationData
         }
     }
 
+    internal static async Task SeedStaffAndUserManagementPermissions(SeedBatch batch, Seed seed, CancellationToken cancellationToken)
+    {
+        string[] claims = ["create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"];
+        await SeedPermissionsWithPlatformGrants(batch, claims.Select(x => (x, SeedingConstants.RoleTypes.PlatformCode)).ToArray(), cancellationToken);
+        await SeedMenuClaims(batch, SeedingConstants.RoleTypes.PlatformCode, claims, cancellationToken);
+    }
+
     private static async Task SeedMenuClaims(SeedBatch batch, string roleTypeCode, IEnumerable<string> codes, CancellationToken cancellationToken)
     {
         NexoraDbContext context = batch.Context;

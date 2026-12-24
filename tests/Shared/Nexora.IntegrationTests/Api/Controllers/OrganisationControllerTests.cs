@@ -658,7 +658,7 @@ public sealed class OrganisationControllerTests
             throw new NotSupportedException();
     }
 
-    internal sealed class ToggleReadGate(string table, bool transactionalOnly = false) : DbCommandInterceptor
+    internal sealed class ToggleReadGate(string table, bool transactionalOnly = false, string? alternativeTable = null) : DbCommandInterceptor
     {
         private int _reads;
         public TaskCompletionSource BothRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -668,7 +668,8 @@ public sealed class OrganisationControllerTests
         {
             if ((!transactionalOnly || command.Transaction is not null)
                 && command.CommandText.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
-                && command.CommandText.Contains($"FROM [{table}]", StringComparison.Ordinal))
+                && (command.CommandText.Contains($"FROM [{table}]", StringComparison.Ordinal)
+                    || (alternativeTable is not null && command.CommandText.Contains($"FROM [{alternativeTable}]", StringComparison.Ordinal))))
             {
                 int reads = Interlocked.Increment(ref _reads);
                 if (reads == 2)
