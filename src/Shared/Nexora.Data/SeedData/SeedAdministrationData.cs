@@ -134,6 +134,39 @@ internal static class SeedAdministrationData
             ["get-organisation", "update-organisation", "select-organisation"], cancellationToken);
     }
 
+    internal static async Task SeedOrganisationMembershipPermissions(SeedBatch batch, Seed seed, CancellationToken cancellationToken)
+    {
+        string[] management = ["get-organisation-members", "get-organisation-member", "toggle-organisation-member-status"];
+        string[] platform = ["get-organisations", "get-organisation-statistics", .. management];
+        await SeedPermissionsWithPlatformGrants(batch, platform.Select(x => (x, SeedingConstants.RoleTypes.PlatformCode)).ToArray(), cancellationToken);
+        await SeedMenuClaims(batch, SeedingConstants.RoleTypes.PlatformCode, platform, cancellationToken);
+        await SeedMenuClaims(batch, SeedingConstants.RoleTypes.OrganisationCode, ["leave-organisation", .. management], cancellationToken);
+
+        NexoraDbContext context = batch.Context;
+        (long? roleTypeId, RoleType? trackedType) = (await batch.ReadRoleTypes(cancellationToken))[SeedingConstants.RoleTypes.OrganisationCode];
+        foreach (string roleCode in new[] { SeedingConstants.Roles.OwnerCode, SeedingConstants.Roles.AdminCode, SeedingConstants.Roles.MemberCode })
+        {
+            ApplicationRole role = context.Roles.Local.SingleOrDefault(x => x.Code == roleCode)
+                ?? await context.Roles.SingleAsync(x => x.Code == roleCode, cancellationToken);
+            if (!role.IsSystemDefined || (role.RoleTypeId != roleTypeId && (trackedType is null || !ReferenceEquals(role.RoleType, trackedType))))
+            {
+                throw new InvalidOperationException("Organisation claims require an existing system-defined Organisation role.");
+            }
+
+            string[] claims = roleCode == SeedingConstants.Roles.MemberCode ? ["leave-organisation"] : ["leave-organisation", .. management];
+            List<string?> existing = await context.RoleClaims.AsNoTracking().Where(x => x.RoleId == role.Id
+                && x.ClaimType == SeedingConstants.Administration.ClaimType && claims.Contains(x.ClaimValue!))
+                .Select(x => x.ClaimValue).ToListAsync(cancellationToken);
+            foreach (string claim in claims.Where(x => !existing.Contains(x, StringComparer.OrdinalIgnoreCase)))
+            {
+                context.RoleClaims.Add(new ApplicationRoleClaim
+                {
+                    Role = role, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = claim, Active = true
+                });
+            }
+        }
+    }
+
     private static async Task SeedMenuClaims(SeedBatch batch, string roleTypeCode, IEnumerable<string> codes, CancellationToken cancellationToken)
     {
         NexoraDbContext context = batch.Context;

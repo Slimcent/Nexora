@@ -1089,10 +1089,10 @@ public class SqlServerSeedApplicationDataTests
         Assert.Empty(await reader.UserClaims.ToListAsync());
         string[] claims = await reader.RoleClaims.Where(claim => claim.Role!.Code == SeedingConstants.Roles.SuperAdminCode)
             .Select(claim => claim.ClaimValue!).ToArrayAsync();
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations"]).Distinct().Order(), claims.Order());
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations"]).Distinct().Order(),
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics"]).Distinct().Order(), claims.Order());
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics"]).Distinct().Order(),
             (await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.ClaimValue).ToArrayAsync()).Order());
-        Assert.Equal(new[] { "get-organisation", "select-organisation", "update-organisation" },
+        Assert.Equal(new[] { "get-organisation", "get-organisation-member", "get-organisation-members", "leave-organisation", "select-organisation", "toggle-organisation-member-status", "update-organisation" },
             await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode).OrderBy(x => x.ClaimValue).Select(x => x.ClaimValue).ToArrayAsync());
         Assert.Equal(SeedApplicationData.Operations.Count, await reader.SeedHistory.CountAsync());
 
@@ -1121,7 +1121,7 @@ public class SqlServerSeedApplicationDataTests
         Assert.False(await context.Database.CanConnectAsync());
         await context.Database.MigrateAsync();
         Assert.Equal(0, await production.ExecuteStartupAsync(StartupCommand.SeedReferenceData));
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "update-organisation", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "select-organisation"]).Distinct().Order(),
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "update-organisation", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "select-organisation", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "leave-organisation"]).Distinct().Order(),
             (await context.MenuClaims.Select(x => x.ClaimValue).Distinct().ToListAsync()).Order());
         Assert.Equal(SeedApplicationData.Operations.Count, await context.SeedHistory.CountAsync());
         await using AsyncServiceScope scope = production.Services.CreateAsyncScope();

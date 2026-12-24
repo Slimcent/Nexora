@@ -2,6 +2,7 @@ using Nexora.Api.Controllers;
 using Nexora.Api.Documentation.Definitions.Keys;
 using Nexora.Api.Documentation.Models;
 using Nexora.Models.Dtos.Responses;
+using Nexora.Models.Pagination;
 using Nexora.Models.Results;
 
 namespace Nexora.Api.Documentation.Definitions.EndpointDefinitions;
@@ -11,6 +12,83 @@ public static class OrganisationDocumentation
     public static readonly IReadOnlyDictionary<string, ApiOperationDocumentation> Operations =
         new Dictionary<string, ApiOperationDocumentation>
         {
+            [OrganisationDocumentationKeys.GetOrganisations] = new ApiOperationDocumentation
+            {
+                Summary = "List organisations",
+                Description = "Returns a page of organisations with all their members. Supports name search, active status, current plan and subscription status, and an inclusive yyyy-MM-dd creation date range. Organisations are ordered by newest creation date, with the ID breaking ties. Requires a Platform permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<PagedResponse<OrganisationResponse>>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                    ["400"] = CommonApiResponses.BadRequest(),
+                }
+            },
+            [OrganisationDocumentationKeys.GetOrganisationMembers] = new ApiOperationDocumentation
+            {
+                Summary = "List organisation members",
+                Description = "Independently paginates members in the requested organisation. Supports name and email search, role, membership status and an inclusive yyyy-MM-dd membership creation date range. Members are ordered by last name, first name and membership ID. Requires a Platform or Organisation permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<PagedResponse<OrganisationMemberResponse>>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                    ["400"] = CommonApiResponses.BadRequest(),
+                    ["404"] = CommonApiResponses.NotFound(),
+                }
+            },
+            [OrganisationDocumentationKeys.GetOrganisationMember] = new ApiOperationDocumentation
+            {
+                Summary = "Get an organisation member",
+                Description = "Returns a membership by organisation and membership ID, including inactive memberships. Requires a Platform or Organisation permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<OrganisationMemberResponse>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                    ["400"] = CommonApiResponses.BadRequest(),
+                    ["404"] = CommonApiResponses.NotFound(),
+                }
+            },
+            [OrganisationDocumentationKeys.ToggleOrganisationMemberStatus] = new ApiOperationDocumentation
+            {
+                Summary = "Toggle an organisation member's status",
+                Description = "Reverses the membership's active status and clears its current flag on deactivation. Requires a Platform or Organisation permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<string>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                    ["400"] = CommonApiResponses.BadRequest(),
+                    ["404"] = CommonApiResponses.NotFound(),
+                    ["409"] = CommonApiResponses.Conflict("The membership operation conflicts with the current state."),
+                }
+            },
+            [OrganisationDocumentationKeys.LeaveOrganisation] = new ApiOperationDocumentation
+            {
+                Summary = "Leave an organisation",
+                Description = "Deactivates the authenticated user's active membership in the selected organisation. The last active Owner cannot leave. Requires the leave-organisation permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<string>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                    ["400"] = CommonApiResponses.BadRequest(),
+                    ["404"] = CommonApiResponses.NotFound(),
+                    ["409"] = CommonApiResponses.Conflict("The membership operation conflicts with the current state."),
+                }
+            },
+            [OrganisationDocumentationKeys.GetOrganisationStatistics] = new ApiOperationDocumentation
+            {
+                Summary = "Get organisation statistics",
+                Description = "Returns organisation and membership totals and daily, monthly and yearly registration counts based on UTC dates. Requires a Platform permission.",
+                Responses = new Dictionary<string, ApiResponseDocumentation>
+                {
+                    ["200"] = new ApiResponseDocumentation { Description = "The operation result.", ResponseType = typeof(SuccessResponse<OrganisationStatisticsResponse>) },
+                    ["401"] = CommonApiResponses.Unauthorized(),
+                    ["403"] = CommonApiResponses.Forbidden(),
+                }
+            },
             [OrganisationController.CreateOrganisationEndpoint] = new ApiOperationDocumentation
             {
                 Summary = "Register an organisation",

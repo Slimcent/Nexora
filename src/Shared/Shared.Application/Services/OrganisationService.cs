@@ -16,6 +16,9 @@ using Nexora.Models.Extensions;
 using Nexora.Models.Results;
 using Shared.Application.Extensions;
 using Shared.Application.Interfaces;
+using System.Globalization;
+using Nexora.Data.Pagination;
+using Nexora.Models.Pagination;
 using System.Data;
 
 namespace Shared.Application.Services;
@@ -376,6 +379,396 @@ public sealed class OrganisationService : IOrganisationService
 
             return response;
         });
+    }
+
+    public async Task<Result<PagedResponse<OrganisationResponse>>> GetOrganisations(GetOrganisationsRequest request)
+    {
+        if (request is null)
+        {
+            return Result<PagedResponse<OrganisationResponse>>.ValidationError("Provide a valid organisation request.");
+        }
+
+        _logger.LogDebug("Retrieving organisations.");
+
+        IQueryable<Organisation> query = _unitOfWork.GetRepository<Organisation>().GetQueryable();
+
+        if (!string.IsNullOrWhiteSpace(request.SearchTerm))
+        {
+            string searchTerm = request.SearchTerm.Trim();
+            query = query.Where(x => x.Name.Contains(searchTerm));
+        }
+
+        if (request.Active.HasValue)
+        {
+            query = query.Where(x => x.Active == request.Active.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.PlanId))
+        {
+            query = query.Where(x => x.Subscriptions.Any(s => s.IsCurrent && s.PlanId == request.PlanId));
+        }
+
+        if (request.SubscriptionStatusId.HasValue)
+        {
+            query = query.Where(x => x.Subscriptions.Any(s => s.IsCurrent && s.SubscriptionStatusId == request.SubscriptionStatusId.Value));
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.StartDate))
+        {
+            DateTime startDate = DateTime.ParseExact(request.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            query = query.Where(x => x.CreatedAt >= startDate);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.EndDate))
+        {
+            DateTime endDate = DateTime.ParseExact(request.EndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            query = query.Where(x => x.CreatedAt <= endDate.Date.AddTicks(TimeSpan.TicksPerDay - 1));
+        }
+
+        PagedList<Organisation> organisations = await query.Include(x => x.Subscriptions.Where(s => s.IsCurrent)).ThenInclude(x => x.Plan)
+            .Include(x => x.Subscriptions.Where(s => s.IsCurrent)).ThenInclude(x => x.Status)
+            .GetPagedItems(request, x => x.Id, x => x.OrderByDescending(o => o.CreatedAt));
+
+        PagedResponse<OrganisationResponse> response = _mapper.Map<PagedResponse<OrganisationResponse>>(organisations);
+
+        List<OrganisationResponse> organisationResponses = response.Items?.ToList() ?? [];
+        response.Items = organisationResponses;
+
+        if (organisationResponses.Count == 0)
+        {
+            return Result<PagedResponse<OrganisationResponse>>.Success(response);
+        }
+
+        List<string> organisationIds = organisationResponses.Select(x => x.OrganisationId).ToList();
+
+        List<OrganisationMemberResponse> members = await _unitOfWork.GetRepository<ApplicationUserRole>()
+            .GetQueryable(x => x.OrganisationMembershipId != null && organisationIds.Contains(x.OrganisationMembership!.OrganisationId))
+            .OrderBy(x => x.User.LastName).ThenBy(x => x.User.FirstName).ThenBy(x => x.OrganisationMembershipId)
+            .ProjectTo<OrganisationMemberResponse>(_mapper.ConfigurationProvider).ToListAsync();
+
+        // Assign members to their respective organisations.
+        foreach (OrganisationResponse organisation in organisationResponses)
+        {
+            organisation.Members = members.Where(x => x.OrganisationId == organisation.OrganisationId).ToList();
+            organisation.TotalMembers = organisation.Members.Count;
+            organisation.ActiveMembers = organisation.Members.Count(x => x.MembershipActive);
+        }
+
+        _logger.LogDebug("Retrieved {OrganisationCount} organisations.", organisationResponses.Count);
+
+        return Result<PagedResponse<OrganisationResponse>>.Success(response);
+    }
+
+    public async Task<Result<PagedResponse<OrganisationMemberResponse>>> GetOrganisationMembers(GetOrganisationMembersRequest request)
+    {
+        if (request is null || !Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationId))
+        {
+            return Result<PagedResponse<OrganisationMemberResponse>>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+        }
+
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<PagedResponse<OrganisationMemberResponse>>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        string id = organisationId.ToString("D");
+
+        if (!await _unitOfWork.GetRepository<Organisation>().GetQueryable(x => x.Id == id).AnyAsync())
+        {
+            return Result<PagedResponse<OrganisationMemberResponse>>.NotFound("The organisation does not exist.");
+        }
+
+        _logger.LogDebug("Retrieving members for organisation {OrganisationId}.", id);
+
+        IQueryable<ApplicationUserRole> query = _unitOfWork.GetRepository<ApplicationUserRole>()
+            .GetQueryable(x => x.OrganisationMembershipId != null && x.OrganisationMembership!.OrganisationId == id);
+
+        if (!string.IsNullOrWhiteSpace(request.SearchTerm))
+        {
+            string searchTerm = request.SearchTerm.Trim();
+            query = query.Where(x => x.User.FirstName.Contains(searchTerm)
+                || x.User.LastName.Contains(searchTerm)
+                || (x.User.Email != null && x.User.Email.Contains(searchTerm)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.RoleId))
+        {
+            query = query.Where(x => x.RoleId == request.RoleId);
+        }
+
+        if (request.Active.HasValue)
+        {
+            query = query.Where(x => x.OrganisationMembership!.Active == request.Active.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.StartDate))
+        {
+            DateTime startDate = DateTime.ParseExact(request.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            query = query.Where(x => x.OrganisationMembership!.CreatedAt >= startDate);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.EndDate))
+        {
+            DateTime endDate = DateTime.ParseExact(request.EndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            query = query.Where(x => x.OrganisationMembership!.CreatedAt <= endDate.Date.AddTicks(TimeSpan.TicksPerDay - 1));
+        }
+
+        PagedList<OrganisationMemberResponse> members = await query.ProjectTo<OrganisationMemberResponse>(_mapper.ConfigurationProvider)
+            .GetPagedItems(request, x => x.MembershipId, x => x.OrderBy(m => m.LastName).ThenBy(m => m.FirstName));
+
+        PagedResponse<OrganisationMemberResponse> response = new()
+        {
+            MetaData = members.MetaData,
+            Items = members
+        };
+
+        _logger.LogDebug("Retrieved {MemberCount} members for organisation {OrganisationId}.", members.Count, id);
+
+        return Result<PagedResponse<OrganisationMemberResponse>>.Success(response);
+    }
+
+    public async Task<Result<OrganisationMemberResponse>> GetOrganisationMember(GetOrganisationMemberRequest request)
+    {
+        if (request is null || !Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationId))
+        {
+            return Result<OrganisationMemberResponse>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+        }
+
+        if (!Guid.TryParseExact(request.MembershipId, "D", out Guid membershipId))
+        {
+            return Result<OrganisationMemberResponse>.ValidationError("Provide a membership ID in hyphenated GUID format.");
+        }
+
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<OrganisationMemberResponse>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        string id = organisationId.ToString("D");
+        string memberId = membershipId.ToString("D");
+
+        OrganisationMemberResponse? member = await _unitOfWork.GetRepository<ApplicationUserRole>()
+            .GetQueryable(x => x.OrganisationMembershipId == memberId && x.OrganisationMembership!.OrganisationId == id)
+            .ProjectTo<OrganisationMemberResponse>(_mapper.ConfigurationProvider).SingleOrDefaultAsync();
+
+        return member is null
+            ? Result<OrganisationMemberResponse>.NotFound("The organisation member does not exist.")
+            : Result<OrganisationMemberResponse>.Success(member);
+    }
+
+    public async Task<Result<string>> ToggleOrganisationMemberStatus(GetOrganisationMemberRequest request)
+    {
+        if (request is null || !Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationId))
+        {
+            return Result<string>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+        }
+
+        if (!Guid.TryParseExact(request.MembershipId, "D", out Guid membershipId))
+        {
+            return Result<string>.ValidationError("Provide a membership ID in hyphenated GUID format.");
+        }
+
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<string>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        try
+        {
+            return await _unitOfWork.ExecuteWithStrategyAsync(async () =>
+            {
+                await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
+
+                string id = organisationId.ToString("D");
+                string memberId = membershipId.ToString("D");
+
+                OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.Id == memberId
+                    && x.OrganisationId == id, tracking: true);
+
+                if (membership is null)
+                {
+                    return Result<string>.NotFound("The organisation member does not exist.");
+                }
+
+                if (membership.Active)
+                {
+                    ApplicationUserRole? userRole = await _unitOfWork.GetRepository<ApplicationUserRole>()
+                        .GetSingleByAsync(x => x.OrganisationMembershipId == membership.Id,
+                            include: x => x.Include(x => x.Role));
+
+                    // Prevent deactivation of the last active owner.
+                    if (userRole?.Role.Code == AppConstants.Roles.OwnerCode)
+                    {
+                        bool hasOtherOwner = await _unitOfWork.GetRepository<ApplicationUserRole>()
+                            .GetQueryable(x => x.OrganisationMembershipId != null
+                                && x.OrganisationMembershipId != membership.Id
+                                && x.OrganisationMembership!.OrganisationId == id
+                                && x.OrganisationMembership.Active
+                                && x.User.Active
+                                && x.Active && x.Role.Active
+                                && x.Role.Code == AppConstants.Roles.OwnerCode
+                                && x.Role.RoleType.Active
+                                && x.Role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
+                            .AnyAsync();
+
+                        if (!hasOtherOwner)
+                        {
+                            return Result<string>.Conflict("The last active owner cannot be deactivated.");
+                        }
+                    }
+                }
+                else
+                {
+                    bool hasActiveMembership = await _membershipRepo.GetQueryable(x => x.UserId == membership.UserId
+                        && x.OrganisationId == id && x.Active && x.Id != membership.Id).AnyAsync();
+
+                    if (hasActiveMembership)
+                    {
+                        return Result<string>.Conflict("The user already has an active membership in this organisation.");
+                    }
+                }
+
+                membership.Active = !membership.Active;
+
+                if (!membership.Active)
+                {
+                    membership.IsCurrent = false;
+                }
+
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                _logger.LogInformation("Toggled organisation membership {MembershipId} to active status {Active}.", membership.Id, membership.Active);
+
+                return Result<string>.Success(membership.Id);
+            });
+        }
+        catch (Exception exception) when (exception is DbUpdateConcurrencyException
+            || exception.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 }
+            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 }))
+        {
+            return Result<string>.Conflict("A concurrent write conflicted with the organisation membership status toggle.");
+        }
+    }
+
+    public async Task<Result<string>> LeaveOrganisation(GetOrganisationRequest request)
+    {
+        if (request is null || !Guid.TryParseExact(request.OrganisationId, "D", out Guid organisationId))
+        {
+            return Result<string>.ValidationError("Provide an organisation ID in hyphenated GUID format.");
+        }
+
+        string? userId = _httpContextAccessor.HttpContext?.User.GetUserId();
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Result<string>.Unauthorized("The authenticated user could not be identified.");
+        }
+
+        if (!await PermissionAccess.IsOrganisationAccessValid(request.OrganisationId, _httpContextAccessor, _unitOfWork))
+            return Result<string>.Forbidden(PermissionAccess.PermissionErrorMessage());
+
+        try
+        {
+            return await _unitOfWork.ExecuteWithStrategyAsync(async () =>
+            {
+                await using IUnitOfWorkTransaction transaction = await _unitOfWork.BeginTransactionScopeAsync(IsolationLevel.Serializable);
+
+                string id = organisationId.ToString("D");
+
+                OrganisationMembership? membership = await _membershipRepo.GetSingleByAsync(x => x.UserId == userId && x.OrganisationId == id && x.Active, tracking: true);
+                if (membership is null)
+                {
+                    return Result<string>.NotFound("The active organisation membership does not exist.");
+                }
+
+                ApplicationUserRole? userRole = await _unitOfWork.GetRepository<ApplicationUserRole>().GetSingleByAsync(x => x.OrganisationMembershipId == membership.Id, include: x => x.Include(x => x.Role));
+                if (userRole is null)
+                {
+                    return Result<string>.Conflict("The organisation membership does not have an assigned role.");
+                }
+
+                // Prevent the last active owner from leaving the organisation.
+                if (userRole.Role.Code == AppConstants.Roles.OwnerCode)
+                {
+                    bool hasOtherOwner = await _unitOfWork.GetRepository<ApplicationUserRole>()
+                        .GetQueryable(x => x.OrganisationMembershipId != null
+                            && x.OrganisationMembershipId != membership.Id
+                            && x.OrganisationMembership!.OrganisationId == id
+                            && x.OrganisationMembership.Active
+                            && x.User.Active
+                            && x.Active && x.Role.Active
+                            && x.Role.Code == AppConstants.Roles.OwnerCode
+                            && x.Role.RoleType.Active
+                            && x.Role.RoleType.Code == AppConstants.RoleTypes.OrganisationCode)
+                        .AnyAsync();
+
+                    if (!hasOtherOwner)
+                    {
+                        return Result<string>.Conflict("The last active owner cannot leave the organisation.");
+                    }
+                }
+
+                membership.Active = false;
+                membership.IsCurrent = false;
+
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                _logger.LogInformation("User {UserId} left organisation {OrganisationId}.", userId, id);
+
+                return Result<string>.Success(id);
+            });
+        }
+        catch (Exception exception) when (exception is DbUpdateConcurrencyException
+            || exception.GetBaseException() is SqlException { Number: 1205 }
+            || exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions.Any(x => x.GetBaseException() is SqlException { Number: 1205 }))
+        {
+            return Result<string>.Conflict("A concurrent write conflicted with leaving the organisation.");
+        }
+    }
+
+    public async Task<Result<OrganisationStatisticsResponse>> GetOrganisationStatistics()
+    {
+        _logger.LogDebug("Retrieving organisation statistics.");
+
+        DateTime today = DateTime.UtcNow.Date;
+        DateTime startOfMonth = new(today.Year, today.Month, 1);
+        DateTime startOfYear = new(today.Year, 1, 1);
+
+        OrganisationStatisticsResponse? statistics = await _unitOfWork.GetRepository<Organisation>().GetQueryable()
+            .GroupBy(x => 1)
+            .Select(x => new OrganisationStatisticsResponse
+            {
+                TotalOrganisations = x.LongCount(),
+                ActiveOrganisations = x.LongCount(o => o.Active),
+                InactiveOrganisations = x.LongCount(o => !o.Active),
+                OrganisationsRegisteredToday = x.LongCount(o => o.CreatedAt >= today && o.CreatedAt < today.AddDays(1)),
+                OrganisationsRegisteredThisMonth = x.LongCount(o => o.CreatedAt >= startOfMonth && o.CreatedAt < startOfMonth.AddMonths(1)),
+                OrganisationsRegisteredThisYear = x.LongCount(o => o.CreatedAt >= startOfYear && o.CreatedAt < startOfYear.AddYears(1))
+            }).SingleOrDefaultAsync();
+
+        statistics ??= new OrganisationStatisticsResponse();
+
+        OrganisationStatisticsResponse? memberStatistics = await _unitOfWork.GetRepository<ApplicationUserRole>().GetQueryable(x => x.OrganisationMembershipId != null)
+            .GroupBy(x => 1)
+            .Select(x => new OrganisationStatisticsResponse
+            {
+                TotalMembers = x.LongCount(),
+                ActiveMembers = x.LongCount(m => m.OrganisationMembership!.Active),
+                InactiveMembers = x.LongCount(m => !m.OrganisationMembership!.Active),
+                TotalOwners = x.LongCount(m => m.Role.Code == AppConstants.Roles.OwnerCode),
+                TotalAdmins = x.LongCount(m => m.Role.Code == AppConstants.Roles.AdminCode),
+                TotalRegularMembers = x.LongCount(m => m.Role.Code == AppConstants.Roles.MemberCode)
+            }).SingleOrDefaultAsync();
+
+        if (memberStatistics is not null)
+        {
+            statistics.TotalMembers = memberStatistics.TotalMembers;
+            statistics.ActiveMembers = memberStatistics.ActiveMembers;
+            statistics.InactiveMembers = memberStatistics.InactiveMembers;
+            statistics.TotalOwners = memberStatistics.TotalOwners;
+            statistics.TotalAdmins = memberStatistics.TotalAdmins;
+            statistics.TotalRegularMembers = memberStatistics.TotalRegularMembers;
+        }
+
+        _logger.LogDebug("Retrieved organisation statistics successfully.");
+
+        return Result<OrganisationStatisticsResponse>.Success(statistics);
     }
 
     private static bool IsActiveOwner(ApplicationRole role) =>

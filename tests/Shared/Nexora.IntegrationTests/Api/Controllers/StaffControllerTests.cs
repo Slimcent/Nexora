@@ -1,3 +1,20 @@
+using static Nexora.IntegrationTests.Api.Controllers.OrganisationControllerTests;
+using Nexora.Models.Pagination;
+using System.Data.Common;
+using System.Security.Claims;
+using System.Reflection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Nexora.Data.Interfaces;
+using Nexora.Models.Configurations;
+using Nexora.Models.Dtos.Responses;
+using Nexora.Models.Entities.Menus;
+using Nexora.Models.Entities.QRManager;
+using Nexora.Models.Entities.SubscriptionManagement;
+using Nexora.Models.Enums;
+using Nexora.Models.Results;
+using SqlServerTheory = Nexora.IntegrationTests.Data.SeedData.SqlServerSeedApplicationDataTests.SqlServerTheoryAttribute;
 using System.Net;
 using System.Net.Http.Json;
 using AutoMapper;
@@ -28,7 +45,7 @@ using SqlServerFact = Nexora.IntegrationTests.Data.SeedData.SqlServerSeedApplica
 
 namespace Nexora.IntegrationTests.Api.Controllers;
 
-public class StaffCreationTests
+public class StaffControllerTests
 {
     [SqlServerFact]
     public async Task StaffHttpRequestCommitsBeforeHangfireDeliversThroughScopedEmailService()
@@ -59,7 +76,7 @@ public class StaffCreationTests
             MapEndpoints(app);
             await app.StartAsync();
             using HttpClient client = app.GetTestClient();
-            await RoleClaimsApiTests.Authenticate(app, client, admin);
+            await ClaimsControllerTests.Authenticate(app, client, admin);
             Task<HttpResponseMessage> first = client.PostAsJsonAsync("/api/staff/create-staff", request);
             Task<HttpResponseMessage> second = client.PostAsJsonAsync("/api/staff/create-staff", request);
             using HttpResponseMessage firstResponse = await first.WaitAsync(TimeSpan.FromSeconds(30));
@@ -155,7 +172,7 @@ public class StaffCreationTests
         MapEndpoints(app);
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
-        await RoleClaimsApiTests.Authenticate(app, client, admin);
+        await ClaimsControllerTests.Authenticate(app, client, admin);
         using HttpResponseMessage response = await client.PostAsJsonAsync("/api/staff/create-staff", request);
         Assert.Equal(status, response.StatusCode);
         Assert.Equal(1, await database.Users.CountAsync());
@@ -237,7 +254,7 @@ public class StaffCreationTests
 
     private static async Task<(ApplicationUser, CreateStaffRequest)> PrepareRequest(NexoraDbContext database)
     {
-        ApplicationUser admin = await RoleClaimsApiTests.AddUser(database, "staff-creator", SeedingConstants.UserTypes.StaffCode);
+        ApplicationUser admin = await ClaimsControllerTests.AddUser(database, "staff-creator", SeedingConstants.UserTypes.StaffCode);
         database.UserClaims.Add(new ApplicationUserClaim
         {
             UserId = admin.Id,
@@ -333,5 +350,213 @@ public class StaffCreationTests
 
             delivery.Message.TrySetResult(message);
         }
+    }
+
+    [Theory]
+    [InlineData("omitted")]
+    [InlineData("explicit null")]
+    [InlineData("create")]
+    [InlineData("update")]
+    public async Task StaffUpdatePreservesIdentityAndAppliesOptionalAddress(string scenario)
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser caller, Staff staff, Gender gender) = await SeedStaff(setup, scenario != "create");
+        string? addressId = staff.User.Address?.Id;
+        string roleId = Assert.Single(staff.User.UserRoles).RoleId;
+        OrganisationControllerTests.RecordingQueue queue = new();
+        await using WebApplication app = CreateApp(fixture, queue);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        await ClaimsControllerTests.Authenticate(app, client, caller);
+
+        Dictionary<string, object?> request = new()
+        {
+            ["staffId"] = staff.Id, ["firstName"] = " Revised ", ["lastName"] = " Name ", ["genderId"] = gender.Id, ["jobTitle"] = " Lead "
+        };
+        if (scenario == "explicit null")
+        {
+            request["address"] = null;
+            request["jobTitle"] = null;
+        }
+        else if (scenario is "create" or "update")
+        {
+            request["address"] = new { houseNumber = " 26A ", city = " New City ", addressLine2 = (string?)null };
+        }
+
+        using HttpResponseMessage response = await client.PatchAsJsonAsync(StaffUrl, request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(staff.Id, (await response.Content.ReadFromJsonAsync<SuccessResponse<string>>())?.Data);
+
+        await using NexoraDbContext reader = fixture.CreateContext();
+        Staff updated = await reader.Staff.Include(x => x.User).ThenInclude(x => x.Address).Include(x => x.User.UserRoles).SingleAsync();
+        Assert.Equal(staff.Id, updated.Id);
+        Assert.Equal(staff.UserId, updated.UserId);
+        Assert.Equal(staff.User.UserName, updated.User.UserName);
+        Assert.Equal(staff.User.Email, updated.User.Email);
+        Assert.Equal(staff.User.PasswordHash, updated.User.PasswordHash);
+        Assert.Equal(staff.User.SecurityStamp, updated.User.SecurityStamp);
+        Assert.Equal(staff.User.ConcurrencyStamp, updated.User.ConcurrencyStamp);
+        Assert.Equal(roleId, Assert.Single(updated.User.UserRoles).RoleId);
+        Assert.Equal("Revised", updated.User.FirstName);
+        Assert.Equal("Name", updated.User.LastName);
+        Assert.Equal(gender.Id, updated.User.GenderId);
+        Assert.Equal(scenario == "explicit null" ? null : "Lead", updated.JobTitle);
+
+        Address address = Assert.IsType<Address>(updated.User.Address);
+        Assert.Equal(staff.UserId, address.UserId);
+        Assert.Equal(1, await reader.Addresses.CountAsync());
+        if (addressId is not null)
+        {
+            Assert.Equal(addressId, address.Id);
+            Assert.Equal("Original Street", address.Street);
+        }
+
+        Assert.Equal(scenario is "create" or "update" ? "26A" : "10", address.HouseNumber);
+        Assert.Equal(scenario is "create" or "update" ? "New City" : "Original City", address.City);
+        Assert.Equal(scenario is "create" or "update" ? null : "Suite 2", address.AddressLine2);
+        Assert.Equal(0, queue.Enqueued);
+    }
+
+    [Theory]
+    [InlineData("invalid address", HttpStatusCode.BadRequest)]
+    [InlineData("missing gender", HttpStatusCode.BadRequest)]
+    [InlineData("inactive gender", HttpStatusCode.BadRequest)]
+    [InlineData("missing staff", HttpStatusCode.NotFound)]
+    [InlineData("missing permission", HttpStatusCode.Forbidden)]
+    [InlineData("anonymous", HttpStatusCode.Unauthorized)]
+    public async Task StaffUpdateRejectsInvalidOrUnauthorisedRequests(string scenario, HttpStatusCode expected)
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser caller, Staff staff, Gender gender) = await SeedStaff(setup, withAddress: true);
+        if (scenario == "inactive gender")
+        {
+            await setup.Genders.Where(x => x.Id == gender.Id).ExecuteUpdateAsync(x => x.SetProperty(g => g.Active, false));
+        }
+        if (scenario == "missing permission")
+        {
+            await setup.UserClaims.Where(x => x.UserId == caller.Id).ExecuteDeleteAsync();
+        }
+
+        OrganisationControllerTests.RecordingQueue queue = new();
+        await using WebApplication app = CreateApp(fixture, queue);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        if (scenario != "anonymous")
+        {
+            await ClaimsControllerTests.Authenticate(app, client, caller);
+        }
+
+        using HttpResponseMessage response = await client.PatchAsJsonAsync(StaffUrl, new
+        {
+            staffId = scenario == "missing staff" ? Guid.NewGuid().ToString() : staff.Id,
+            firstName = "Changed",
+            genderId = scenario == "missing gender" ? gender.Id + 100 : gender.Id,
+            address = new { houseNumber = scenario == "invalid address" ? new string('1', 21) : "12" }
+        });
+        Assert.Equal(expected, response.StatusCode);
+
+        await using NexoraDbContext reader = fixture.CreateContext();
+        Assert.Equal(staff.User.FirstName, await reader.Users.Where(x => x.Id == staff.UserId).Select(x => x.FirstName).SingleAsync());
+        Assert.Equal("10", (await reader.Addresses.SingleAsync()).HouseNumber);
+        Assert.Equal(0, queue.Enqueued);
+    }
+
+    [Fact]
+    public async Task StaffStatusTogglePreservesIdentityRoleAndAddress()
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser admin, Staff staff, _) = await SeedStaff(setup, withAddress: true);
+        GrantPlatformPermission(setup, admin, "toggle-staff-status");
+        ApplicationUserClaim personalClaim = new() { ClaimType = "test-profile", ClaimValue = "example" };
+        RefreshToken refreshToken = new() { TokenFamilyId = Guid.NewGuid().ToString(), TokenHash = new byte[32], CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1) };
+        staff.User.Claims.Add(personalClaim);
+        staff.User.RefreshTokens.Add(refreshToken);
+        await setup.SaveChangesAsync();
+        OrganisationControllerTests.RecordingQueue queue = new();
+        await using WebApplication app = CreateApp(fixture, queue);
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        await ClaimsControllerTests.Authenticate(app, client, admin);
+        ToggleStaffStatusRequest request = new() { StaffId = staff.Id };
+
+        foreach (bool active in new[] { false, true })
+        {
+            using HttpResponseMessage response = await client.PatchAsJsonAsync("/api/staff/toggle-staff-status", request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(staff.Id, (await response.Content.ReadFromJsonAsync<SuccessResponse<string>>())?.Data);
+            await using NexoraDbContext reader = fixture.CreateContext();
+            Staff stored = await reader.Staff.Include(x => x.User).ThenInclude(x => x.Address).Include(x => x.User.UserRoles).SingleAsync();
+            Assert.Equal(active, stored.Active);
+            Assert.Equal(staff.Id, stored.Id);
+            Assert.Equal(staff.JobTitle, stored.JobTitle);
+            Assert.Equal(staff.UserId, stored.UserId);
+            Assert.Equal(staff.User.Active, stored.User.Active);
+            Assert.Equal(staff.User.FirstName, stored.User.FirstName);
+            Assert.Equal(staff.User.LockoutEnabled, stored.User.LockoutEnabled);
+            Assert.Equal(staff.User.LockoutEnd, stored.User.LockoutEnd);
+            Assert.Equal(staff.User.SecurityStamp, stored.User.SecurityStamp);
+            Assert.Equal(staff.User.PasswordHash, stored.User.PasswordHash);
+            Assert.Equal(Assert.Single(staff.User.UserRoles).RoleId, Assert.Single(stored.User.UserRoles).RoleId);
+            Assert.Equal(staff.User.Address?.Id, stored.User.Address?.Id);
+            Assert.Equal(staff.User.Address?.HouseNumber, stored.User.Address?.HouseNumber);
+            ApplicationUserClaim storedClaim = await reader.UserClaims.SingleAsync(x => x.UserId == staff.UserId);
+            Assert.Equal(personalClaim.Id, storedClaim.Id);
+            Assert.Equal(personalClaim.ClaimValue, storedClaim.ClaimValue);
+            RefreshToken storedToken = await reader.RefreshTokens.SingleAsync(x => x.UserId == staff.UserId);
+            Assert.Equal(refreshToken.Id, storedToken.Id);
+            Assert.Equal(refreshToken.ExpiresAt, storedToken.ExpiresAt);
+            Assert.Null(storedToken.RevokedAt);
+        }
+
+        Assert.Equal(0, queue.Enqueued);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StaffReadUsesUserIdAndReturnsOnlyProfileFields(bool withAddress)
+    {
+        using SqliteTestDatabase fixture = new();
+        await using NexoraDbContext setup = fixture.CreateContext();
+        (ApplicationUser admin, Staff staff, _) = await SeedStaff(setup, withAddress);
+        await using WebApplication app = CreateApp(fixture, new OrganisationControllerTests.RecordingQueue());
+        await app.StartAsync();
+        using HttpClient client = app.GetTestClient();
+        string url = $"/api/staff/get-staff?userId={staff.UserId}";
+        using HttpResponseMessage anonymous = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        await ClaimsControllerTests.Authenticate(app, client, admin);
+        using HttpResponseMessage forbidden = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        GrantPlatformPermission(setup, admin, "get-staff");
+        await setup.SaveChangesAsync();
+
+        using HttpResponseMessage response = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+        foreach (string secret in new[] { "passwordHash", "securityStamp", "refreshTokens", "concurrencyStamp" })
+        {
+            Assert.DoesNotContain(secret, body, StringComparison.OrdinalIgnoreCase);
+        }
+        StaffDetailsResponse result = Assert.IsType<StaffDetailsResponse>((await response.Content.ReadFromJsonAsync<SuccessResponse<StaffDetailsResponse>>())?.Data);
+        Assert.Equal(staff.Id, result.StaffId);
+        Assert.Equal(staff.UserId, result.UserId);
+        Assert.Equal(staff.User.FirstName, result.FirstName);
+        Assert.Equal(staff.User.LastName, result.LastName);
+        Assert.Equal(staff.User.Email, result.Email);
+        Assert.Equal(staff.JobTitle, result.JobTitle);
+        Assert.Equal(staff.Active, result.StaffActive);
+        Assert.Equal(staff.User.Active, result.UserActive);
+        Assert.Equal(SeedingConstants.UserTypes.StaffCode, result.UserType);
+        Assert.Equal(staff.User.Gender?.Name, result.Gender);
+        Assert.Equal(withAddress ? "10" : null, result.Address?.HouseNumber);
+        Assert.Equal(SeedingConstants.Roles.SupportCode, Assert.Single(result.PlatformRoles).Code);
+        using HttpResponseMessage missing = await client.GetAsync($"/api/staff/get-staff?userId={staff.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using HttpResponseMessage invalid = await client.GetAsync("/api/staff/get-staff?userId=invalid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 }

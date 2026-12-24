@@ -1,16 +1,30 @@
 using AutoMapper;
 using Nexora.Models.Constants;
+using Nexora.Models.Dtos.Requests;
 using Nexora.Models.Dtos.Responses;
 using Nexora.Models.Entities.Identity;
-using Nexora.Models.Entities.QRManager;
-using Nexora.Models.Entities.SubscriptionManagement;
 
 namespace Nexora.Models.Mappings;
 
-public sealed class InformationReadMappingProfile : Profile
+public sealed class StaffMappingProfile : Profile
 {
-    public InformationReadMappingProfile()
+    public StaffMappingProfile()
     {
+        CreateMap<CreateStaffRequest, Staff>().ConvertUsing(request => new Staff());
+
+        CreateMap<UpdateStaffRequest, ApplicationUser>(MemberList.None)
+            .ForMember(x => x.FirstName, options => { options.PreCondition(x => x.FirstName is not null); options.MapFrom(x => x.FirstName!.Trim()); })
+            .ForMember(x => x.LastName, options => { options.PreCondition(x => x.LastName is not null); options.MapFrom(x => x.LastName!.Trim()); })
+            .ForMember(x => x.GenderId, options => options.PreCondition(x => x.GenderId.HasValue))
+            .ForMember(x => x.Address, options => options.Ignore());
+
+        CreateMap<UpdateStaffRequest, Staff>(MemberList.None)
+            .ForMember(x => x.JobTitle, options => { options.PreCondition(x => x.HasJobTitle); options.MapFrom(x => x.JobTitle == null ? null : x.JobTitle.Trim()); });
+
+        CreateMap<UpdateAddressRequest, Address>(MemberList.None)
+            .AddTransform<string?>(value => value == null ? null : value.Trim())
+            .ForAllMembers(options => options.PreCondition(source => source.Includes(options.DestinationMember.Name)));
+
         CreateProjection<Address, StaffAddressResponse>();
         CreateProjection<ApplicationUserRole, StaffRoleResponse>()
             .ForMember(x => x.Name, options => options.MapFrom(x => x.Role.Name))
@@ -28,22 +42,5 @@ public sealed class InformationReadMappingProfile : Profile
             .ForMember(x => x.Address, options => options.MapFrom(x => x.User.Address))
             .ForMember(x => x.PlatformRoles, options => options.MapFrom(x => x.User.UserRoles
                 .Where(role => role.Role.RoleType.Code == AppConstants.RoleTypes.PlatformCode).OrderBy(role => role.Role.Name).ThenBy(role => role.RoleId)));
-
-        CreateProjection<Organisation, OrganisationDetailsResponse>()
-            .ForMember(x => x.OrganisationId, options => options.MapFrom(x => x.Id))
-            .ForMember(x => x.Members, options => options.Ignore())
-            .ForMember(x => x.MembershipStatistics, options => options.Ignore())
-            .ForMember(x => x.CurrentSubscription, options => options.Ignore())
-            .ForMember(x => x.InvitationCount, options => options.MapFrom(x => x.Invitations.LongCount()));
-        CreateProjection<PlanEntitlement, OrganisationPlanEntitlementResponse>();
-        CreateProjection<Subscription, OrganisationSubscriptionResponse>()
-            .ForMember(x => x.SubscriptionId, options => options.MapFrom(x => x.Id))
-            .ForMember(x => x.SubscriptionStatus, options => options.MapFrom(x => x.Status.Name))
-            .ForMember(x => x.Entitlement, options => options.MapFrom(x => x.Plan.Entitlement));
-        CreateProjection<OrganisationQrUsage, OrganisationQrUsageResponse>()
-            .ForMember(x => x.StaticQrCount, options => options.MapFrom(x => x.StaticCount))
-            .ForMember(x => x.DynamicQrCount, options => options.MapFrom(x => x.DynamicCount))
-            .ForMember(x => x.MaxStaticQrCodes, options => options.Ignore())
-            .ForMember(x => x.MaxDynamicQrCodes, options => options.Ignore());
     }
 }

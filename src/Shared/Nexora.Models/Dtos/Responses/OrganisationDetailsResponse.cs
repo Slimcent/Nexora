@@ -20,6 +20,7 @@ public sealed record OrganisationMembershipStatistics(int TotalMembers, int Acti
 public sealed class OrganisationMemberResponse
 {
     public string MembershipId { get; set; } = string.Empty;
+    public string OrganisationId { get; set; } = string.Empty;
     public string UserId { get; set; } = string.Empty;
     public string FirstName { get; set; } = string.Empty;
     public string LastName { get; set; } = string.Empty;
@@ -74,4 +75,36 @@ public sealed class UserOrganisationResponse
     public string Role { get; init; } = string.Empty;
     public string RoleCode { get; init; } = string.Empty;
     public bool IsCurrent { get; init; }
+}
+
+public sealed class OrganisationResponse
+{
+    public string OrganisationId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public bool Active { get; set; }
+    public int TotalMembers { get; set; }
+    public int ActiveMembers { get; set; }
+    public string? PlanId { get; set; }
+    public string? PlanName { get; set; }
+    public string? SubscriptionStatus { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public List<OrganisationMemberResponse> Members { get; set; } = [];
+}
+
+public sealed class OrganisationStatisticsResponse
+{
+    public long TotalOrganisations { get; set; }
+    public long ActiveOrganisations { get; set; }
+    public long InactiveOrganisations { get; set; }
+    public long TotalMembers { get; set; }
+    public long ActiveMembers { get; set; }
+    public long InactiveMembers { get; set; }
+    public long TotalOwners { get; set; }
+    public long TotalAdmins { get; set; }
+    public long TotalRegularMembers { get; set; }
+    public long OrganisationsRegisteredToday { get; set; }
+    public long OrganisationsRegisteredThisMonth { get; set; }
+    public long OrganisationsRegisteredThisYear { get; set; }
 }

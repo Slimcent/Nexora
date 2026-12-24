@@ -1,4 +1,4 @@
-﻿namespace Nexora.Models.Dtos.Requests
+namespace Nexora.Models.Dtos.Requests
 {
     public class StaffRequest
     {
@@ -9,5 +9,10 @@
     /// </summary>
     public class CreateStaffRequest : CreateUserRequest
     {
+    }
+
+    public sealed class GetStaffRequest
+    {
+        public string UserId { get; set; } = string.Empty;
     }
 }

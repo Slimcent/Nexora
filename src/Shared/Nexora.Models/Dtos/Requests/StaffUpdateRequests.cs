@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace Nexora.Models.Dtos.Requests;
 
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class UpdateStaffRequest
 {
@@ -21,24 +22,6 @@ public sealed class UpdateStaffRequest
 
     internal bool HasJobTitle { get; private set; }
     public UpdateAddressRequest? Address { get; set; }
-}
-
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class UpdateOrganisationRequest
-{
-    public required string OrganisationId { get; set; }
-    public required string Name { get; set; }
-    public string? Description
-    {
-        get;
-        set
-        {
-            field = value;
-            HasDescription = true;
-        }
-    }
-
-    internal bool HasDescription { get; private set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

@@ -31,7 +31,7 @@ using SqlServerFact = Nexora.IntegrationTests.Data.SeedData.SqlServerSeedApplica
 
 namespace Nexora.IntegrationTests.Api.Controllers;
 
-public class AuthenticationWorkflowTests
+public class AuthControllerTests
 {
     [SqlServerFact]
     public async Task LoginAuditsAttemptsAndRefreshReuseRevokesTheReplacement()

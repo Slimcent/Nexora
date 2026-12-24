@@ -20,7 +20,7 @@ using Xunit;
 
 namespace Nexora.IntegrationTests.Shared.Application.Services;
 
-public class AccountEmailServiceTests
+public class EmailServiceTests
 {
     [Fact]
     public async Task QueuesRecoveryAndChangeEmailAndSendsOnlyToStoredRecipients()

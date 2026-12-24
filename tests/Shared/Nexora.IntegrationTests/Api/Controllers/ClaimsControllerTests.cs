@@ -36,7 +36,7 @@ using Xunit;
 
 namespace Nexora.IntegrationTests.Api.Controllers;
 
-public class RoleClaimsApiTests
+public class ClaimsControllerTests
 {
     private static readonly (string Verb, string Path, string Name)[] ExpectedOperations =
     [
@@ -56,6 +56,12 @@ public class RoleClaimsApiTests
         ("PATCH", "/api/menus/activation-toggle-menu", "activation-toggle-menu"),
         ("GET", "/api/menus/get-menu", "get-menu"),
         ("GET", "/api/organisation/get-my-organisations", "get-my-organisations"),
+        ("GET", "/api/organisation/get-organisations", "get-organisations"),
+        ("GET", "/api/organisation/get-organisation-members", "get-organisation-members"),
+        ("GET", "/api/organisation/get-organisation-member", "get-organisation-member"),
+        ("PATCH", "/api/organisation/toggle-organisation-member-status", "toggle-organisation-member-status"),
+        ("PATCH", "/api/organisation/leave-organisation", "leave-organisation"),
+        ("GET", "/api/organisation/get-organisation-statistics", "get-organisation-statistics"),
         ("GET", "/api/organisation/get-user-organisations", "get-user-organisations"),
         ("PATCH", "/api/organisation/select-organisation", "select-organisation"),
         ("DELETE", "/api/menus/delete-menu", "delete-menu"),
@@ -215,7 +221,7 @@ public class RoleClaimsApiTests
             using HttpResponseMessage rejected = await client.SendAsync(anonymous);
             Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
         }
-        Assert.Equal(56, protectedCount);
+        Assert.Equal(62, protectedCount);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-test-token");
         using HttpResponseMessage invalidToken = await client.GetAsync("/api/claims/get-route-names");
@@ -489,7 +495,7 @@ public class RoleClaimsApiTests
 
     private static IEnumerable<string> GetPermissionCodes()
     {
-        return ["activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff"];
+        return ["activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "leave-organisation", "get-organisation-statistics"];
     }
 
     public class ServiceProbe : DispatchProxy

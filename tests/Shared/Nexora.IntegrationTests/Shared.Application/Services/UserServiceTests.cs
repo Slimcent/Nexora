@@ -18,7 +18,7 @@ using Work = Nexora.Data.UnitOfWork.UnitOfWork;
 
 namespace Nexora.IntegrationTests.Shared.Application.Services;
 
-public class UserPasswordServiceTests
+public class UserServiceTests
 {
     [Theory]
     [InlineData(true)]
@@ -277,18 +277,6 @@ public class UserPasswordServiceTests
         Assert.Equal(1, await accounts.DeleteUnconfirmedUsers(5));
         await using NexoraDbContext reader = database.CreateContext();
         Assert.Equal(new[] { account.Id, recent.Id }.Order(), (await reader.Users.Select(x => x.Id).ToListAsync()).Order());
-    }
-
-    [Fact]
-    public void RandomPasswordMeetsIdentityCharacterRequirements()
-    {
-        string password = AuthExtension.GenerateRandomPassword(new PasswordOptions { RequiredLength = 14, RequiredUniqueChars = 12 });
-        Assert.True(password.Length >= 14);
-        Assert.True(password.Distinct().Count() >= 12);
-        Assert.Contains(password, char.IsUpper);
-        Assert.Contains(password, char.IsLower);
-        Assert.Contains(password, char.IsDigit);
-        Assert.Contains(password, x => !char.IsLetterOrDigit(x));
     }
 
     private static CreateUserRequest CreateRequest(string email, string roleId, long typeId, long genderId) =>

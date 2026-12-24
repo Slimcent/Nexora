@@ -87,13 +87,13 @@ public class AuthorizationBoundaryTests
     public async Task SharedOperationEnforcesCallerAndTargetScope(string operation, string scenario)
     {
         using SqliteTestDatabase database = new();
-        await using WebApplication app = RoleClaimsApiTests.CreateApp(database);
+        await using WebApplication app = ClaimsControllerTests.CreateApp(database);
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
         await using NexoraDbContext context = database.CreateContext();
-        ApplicationUser caller = await RoleClaimsApiTests.AddUser(context, "caller");
-        ApplicationUser subject = await RoleClaimsApiTests.AddUser(context, "subject");
-        ApplicationUser secondSubject = await RoleClaimsApiTests.AddUser(context, "second-subject");
+        ApplicationUser caller = await ClaimsControllerTests.AddUser(context, "caller");
+        ApplicationUser subject = await ClaimsControllerTests.AddUser(context, "subject");
+        ApplicationUser secondSubject = await ClaimsControllerTests.AddUser(context, "second-subject");
         Organisation first = new() { Name = "First organisation" };
         Organisation second = new() { Name = "Second organisation" };
         ApplicationRole organisationRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
@@ -205,7 +205,7 @@ public class AuthorizationBoundaryTests
         }
 
         await context.SaveChangesAsync();
-        await RoleClaimsApiTests.Authenticate(app, client, caller, platformGrant ? null : first.Id);
+        await ClaimsControllerTests.Authenticate(app, client, caller, platformGrant ? null : first.Id);
 
         // Role claim writes update the role catalogue. Scoped restrictions use the blacklist endpoints.
         string? organisationId = platformBranch || (operation == "update-role-claims" && scenario == "platform grant on organisation branch")
@@ -242,8 +242,8 @@ public class AuthorizationBoundaryTests
         const string operation = "remove-user-from-role";
         using SqliteTestDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
-        ApplicationUser caller = await RoleClaimsApiTests.AddUser(context, "caller");
-        ApplicationUser subject = await RoleClaimsApiTests.AddUser(context, "subject");
+        ApplicationUser caller = await ClaimsControllerTests.AddUser(context, "caller");
+        ApplicationUser subject = await ClaimsControllerTests.AddUser(context, "subject");
         string replacementCode = organisationScope ? SeedingConstants.Roles.AdminCode : SeedingConstants.Roles.SupportCode;
         ApplicationRole replacement = await context.Roles.SingleAsync(x => x.Code == replacementCode);
         ApplicationRole previous = organisationScope
@@ -275,7 +275,7 @@ public class AuthorizationBoundaryTests
         await context.SaveChangesAsync();
 
         WriteState? stateBeforeService = null;
-        await using WebApplication app = RoleClaimsApiTests.CreateApp(database, async () =>
+        await using WebApplication app = ClaimsControllerTests.CreateApp(database, async () =>
         {
             // The test host awaits this gate after authorisation and before MVC invokes the service.
             await using NexoraDbContext concurrentContext = database.CreateContext();
@@ -291,7 +291,7 @@ public class AuthorizationBoundaryTests
         });
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
-        await RoleClaimsApiTests.Authenticate(app, client, caller, organisationId);
+        await ClaimsControllerTests.Authenticate(app, client, caller, organisationId);
         ICacheService cache = app.Services.GetRequiredService<ICacheService>();
         await cache.Set(CacheMarker, "preserved", CachePolicies.Roles);
 
@@ -321,11 +321,11 @@ public class AuthorizationBoundaryTests
     public async Task OrganisationGrantCannotMutateSharedAdministration(string operation)
     {
         using SqliteTestDatabase database = new();
-        await using WebApplication app = RoleClaimsApiTests.CreateApp(database);
+        await using WebApplication app = ClaimsControllerTests.CreateApp(database);
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
         await using NexoraDbContext context = database.CreateContext();
-        ApplicationUser caller = await RoleClaimsApiTests.AddUser(context, "caller");
+        ApplicationUser caller = await ClaimsControllerTests.AddUser(context, "caller");
         ApplicationRole organisationRole = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         long platformType = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Organisation organisation = new() { Name = "Organisation" };
@@ -335,7 +335,7 @@ public class AuthorizationBoundaryTests
         context.AddRange(new ApplicationUserRole { UserId = caller.Id, Role = organisationRole, OrganisationMembership = membership },
             new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = membership, ClaimType = "permission", ClaimValue = operation }, role, menu);
         await context.SaveChangesAsync();
-        await RoleClaimsApiTests.Authenticate(app, client, caller, organisation.Id);
+        await ClaimsControllerTests.Authenticate(app, client, caller, organisation.Id);
 
         object create = new { Name = "New custom role", Code = "NEW_CUSTOM", RoleTypeId = platformType };
         object update = new { RoleId = role.Id, Name = "Updated custom role", Code = "UPDATED_CUSTOM", RoleTypeId = platformType };
@@ -367,11 +367,11 @@ public class AuthorizationBoundaryTests
     public async Task PlatformCatalogueRequiresPlatformGrantForOrganisationMember(string operation, string path, string field, string platformValue, bool roleGrant)
     {
         using SqliteTestDatabase database = new();
-        await using WebApplication app = RoleClaimsApiTests.CreateApp(database);
+        await using WebApplication app = ClaimsControllerTests.CreateApp(database);
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
         await using NexoraDbContext context = database.CreateContext();
-        ApplicationUser caller = await RoleClaimsApiTests.AddUser(context, "caller");
+        ApplicationUser caller = await ClaimsControllerTests.AddUser(context, "caller");
         ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         long platformType = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         Organisation organisation = new() { Name = "Organisation" };
@@ -380,7 +380,7 @@ public class AuthorizationBoundaryTests
             new ApplicationUserClaim { UserId = caller.Id, OrganisationMembership = membership, ClaimType = "permission", ClaimValue = operation },
             new MenuClaim { Menu = new Menu { Name = "Platform catalogue" }, ClaimValue = "platform-catalogue-entry", RoleTypeId = platformType });
         await context.SaveChangesAsync();
-        await RoleClaimsApiTests.Authenticate(app, client, caller, organisation.Id);
+        await ClaimsControllerTests.Authenticate(app, client, caller, organisation.Id);
         using HttpResponseMessage denied = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
 

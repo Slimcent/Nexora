@@ -1,7 +1,16 @@
 using FluentValidation;
 using Nexora.Models.Dtos.Requests;
+using Nexora.Models.Validators.Shared;
 
 namespace Nexora.Models.Validators.Request;
+
+public sealed class GetStaffRequestValidator : AbstractValidator<GetStaffRequest>
+{
+    public GetStaffRequestValidator()
+    {
+        RuleFor(x => x.UserId).NotEmpty().SetValidator(new IdentifierValidator());
+    }
+}
 
 public sealed class UpdateStaffRequestValidator : AbstractValidator<UpdateStaffRequest>
 {
@@ -26,12 +35,10 @@ public sealed class UpdateStaffRequestValidator : AbstractValidator<UpdateStaffR
     }
 }
 
-public sealed class UpdateOrganisationRequestValidator : AbstractValidator<UpdateOrganisationRequest>
+public sealed class ToggleStaffStatusRequestValidator : AbstractValidator<ToggleStaffStatusRequest>
 {
-    public UpdateOrganisationRequestValidator()
+    public ToggleStaffStatusRequestValidator()
     {
-        RuleFor(x => x.OrganisationId).NotEmpty().Must(x => Guid.TryParseExact(x, "D", out _)).WithMessage("Provide an organisation ID in hyphenated GUID format.");
-        RuleFor(x => x.Name).NotEmpty().MaximumLength(200);
-        RuleFor(x => x.Description).MaximumLength(1000);
+        RuleFor(x => x.StaffId).Must(x => Guid.TryParseExact(x, "D", out _)).WithMessage("Provide a Staff ID in hyphenated GUID format.");
     }
 }
