@@ -57,7 +57,7 @@ public class UnitOfWorkTests
         Assert.Null(context.Database.CurrentTransaction);
         await using NexoraDbContext reader = database.CreateContext();
         Assert.Equal("Commit", (await reader.Organisations.SingleAsync()).Name);
-        Assert.Equal("test", (await reader.Plans.SingleAsync()).Code);
+        Assert.Equal("test", (await reader.Plans.SingleAsync(x => x.Code == "test")).Code);
         await Assert.ThrowsAsync<InvalidOperationException>(() => unit.CommitTransactionAsync());
     }
 

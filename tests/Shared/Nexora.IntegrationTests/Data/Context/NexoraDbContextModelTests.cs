@@ -8,6 +8,8 @@ using Nexora.Data.Context;
 using Nexora.Data.DependencyInjection;
 using Nexora.Models.Entities.Identity;
 using Nexora.Models.Entities.Menus;
+using Nexora.Models.Entities.Payments;
+using Nexora.Models.Entities.Shared;
 using Nexora.Models.Entities.QRManager;
 using Nexora.Models.Entities.SubscriptionManagement;
 using Nexora.Models.Interfaces;
@@ -18,6 +20,69 @@ namespace Nexora.IntegrationTests.Data.Context;
 public class NexoraDbContextModelTests
 {
     private const string ConnectionString = "Server=localhost;Database=NexoraModelTest;Integrated Security=true";
+
+    [Fact]
+    public void SubscriptionAndQrNavigationsUseExistingForeignKeysAndIndexes()
+    {
+        using NexoraDbContext context = new(new DbContextOptionsBuilder<NexoraDbContext>().UseSqlServer(ConnectionString).Options);
+        IModel model = context.GetService<IDesignTimeModel>().Model;
+
+        (Type Dependent, string Navigation, Type Principal, string[] Keys, string Inverse)[] relationships =
+        [
+            (typeof(Subscription), nameof(Subscription.Organisation), typeof(Organisation), [nameof(Subscription.OrganisationId)], nameof(Organisation.Subscriptions)),
+            (typeof(Subscription), nameof(Subscription.Plan), typeof(Plan), [nameof(Subscription.PlanId)], nameof(Plan.Subscriptions)),
+            (typeof(Subscription), nameof(Subscription.Status), typeof(SubscriptionStatus), [nameof(Subscription.SubscriptionStatusId)], nameof(SubscriptionStatus.Subscriptions)),
+            (typeof(PlanEntitlement), nameof(PlanEntitlement.Plan), typeof(Plan), [nameof(PlanEntitlement.PlanId)], nameof(Plan.Entitlement)),
+            (typeof(SubscriptionHistory), nameof(SubscriptionHistory.Subscription), typeof(Subscription), [nameof(SubscriptionHistory.SubscriptionId)], nameof(Subscription.Histories)),
+            (typeof(SubscriptionHistory), nameof(SubscriptionHistory.PreviousPlan), typeof(Plan), [nameof(SubscriptionHistory.PreviousPlanId)], nameof(Plan.HistoriesFromPlan)),
+            (typeof(SubscriptionHistory), nameof(SubscriptionHistory.NewPlan), typeof(Plan), [nameof(SubscriptionHistory.NewPlanId)], nameof(Plan.HistoriesToPlan)),
+            (typeof(SubscriptionHistory), nameof(SubscriptionHistory.PreviousStatus), typeof(SubscriptionStatus), [nameof(SubscriptionHistory.PreviousStatusId)], nameof(SubscriptionStatus.HistoriesFromStatus)),
+            (typeof(SubscriptionHistory), nameof(SubscriptionHistory.NewStatus), typeof(SubscriptionStatus), [nameof(SubscriptionHistory.NewStatusId)], nameof(SubscriptionStatus.HistoriesToStatus)),
+            (typeof(OrganisationInvitation), nameof(OrganisationInvitation.Organisation), typeof(Organisation), [nameof(OrganisationInvitation.OrganisationId)], nameof(Organisation.Invitations)),
+            (typeof(OrganisationInvitation), nameof(OrganisationInvitation.Role), typeof(ApplicationRole), [nameof(OrganisationInvitation.RoleId)], nameof(ApplicationRole.OrganisationInvitations)),
+            (typeof(OrganisationMembership), nameof(OrganisationMembership.Organisation), typeof(Organisation), [nameof(OrganisationMembership.OrganisationId)], nameof(Organisation.Memberships)),
+            (typeof(OrganisationMembership), nameof(OrganisationMembership.User), typeof(ApplicationUser), [nameof(OrganisationMembership.UserId)], nameof(ApplicationUser.OrganisationMemberships)),
+            (typeof(ApplicationUserClaim), nameof(ApplicationUserClaim.OrganisationMembership), typeof(OrganisationMembership), [nameof(ApplicationUserClaim.OrganisationMembershipId), nameof(ApplicationUserClaim.UserId)], nameof(OrganisationMembership.UserClaims)),
+            (typeof(QrCode), nameof(QrCode.Organisation), typeof(Organisation), [nameof(QrCode.OrganisationId)], nameof(Organisation.QrCodes)),
+            (typeof(QrCode), nameof(QrCode.Type), typeof(QrCodeType), [nameof(QrCode.QrCodeTypeId), nameof(QrCode.QrCodeTypeCode)], nameof(QrCodeType.QrCodes)),
+            (typeof(QrScanRecord), nameof(QrScanRecord.QrCode), typeof(QrCode), [nameof(QrScanRecord.QrCodeId)], nameof(QrCode.ScanRecords)),
+            (typeof(OrganisationQrUsage), nameof(OrganisationQrUsage.Organisation), typeof(Organisation), [nameof(OrganisationQrUsage.OrganisationId)], nameof(Organisation.QrUsage)),
+            (typeof(Invoice), nameof(Invoice.Subscription), typeof(Subscription), [nameof(Invoice.SubscriptionId)], nameof(Subscription.Invoices)),
+            (typeof(IdempotencyRecord), nameof(IdempotencyRecord.Organisation), typeof(Organisation), [nameof(IdempotencyRecord.OrganisationId)], nameof(Organisation.IdempotencyRecords)),
+            (typeof(UserClaimBlacklist), nameof(UserClaimBlacklist.Organisation), typeof(Organisation), [nameof(UserClaimBlacklist.OrganisationId)], nameof(Organisation.ClaimBlacklist))
+        ];
+
+        foreach ((Type dependent, string navigation, Type principal, string[] keys, string inverse) in relationships)
+        {
+            IEntityType entity = model.FindEntityType(dependent)!;
+            IForeignKey foreignKey = Assert.Single(entity.GetForeignKeys(), x => x.Properties.Select(p => p.Name).SequenceEqual(keys));
+            Assert.Equal(principal, foreignKey.PrincipalEntityType.ClrType);
+            Assert.Equal(navigation, foreignKey.DependentToPrincipal!.Name);
+            Assert.Equal(inverse, foreignKey.PrincipalToDependent!.Name);
+            Assert.Equal(DeleteBehavior.Restrict, foreignKey.DeleteBehavior);
+            Assert.Equal(dependent == typeof(OrganisationQrUsage) || dependent == typeof(PlanEntitlement), foreignKey.IsUnique);
+            Assert.True(foreignKey.DependentToPrincipal.PropertyInfo!.CanWrite);
+            Assert.True(foreignKey.PrincipalToDependent.PropertyInfo!.CanWrite);
+            if (foreignKey.PrincipalToDependent.IsCollection)
+            {
+                Assert.NotNull(foreignKey.PrincipalToDependent.PropertyInfo.GetValue(Activator.CreateInstance(principal)));
+            }
+        }
+
+        AssertUniqueIndex(typeof(PlanEntitlement), null, nameof(PlanEntitlement.PlanId));
+        AssertUniqueIndex(typeof(Plan), null, nameof(Plan.Code));
+        AssertUniqueIndex(typeof(Subscription), "[IsCurrent] = 1", nameof(Subscription.OrganisationId));
+        AssertUniqueIndex(typeof(OrganisationMembership), "[IsCurrent] = 1", nameof(OrganisationMembership.UserId));
+        AssertUniqueIndex(typeof(OrganisationQrUsage), null, nameof(OrganisationQrUsage.OrganisationId));
+        Assert.False(context.Database.HasPendingModelChanges());
+
+        void AssertUniqueIndex(Type type, string? filter, params string[] properties)
+        {
+            IIndex index = Assert.Single(model.FindEntityType(type)!.GetIndexes(), x => x.IsUnique
+                && x.Properties.Select(p => p.Name).SequenceEqual(properties));
+            Assert.Equal(filter, index.GetFilter());
+        }
+    }
 
     [Fact]
     public void RegistrationResolvesScopedSqlServerContextWithoutAnHttpRequest()
@@ -51,7 +116,7 @@ public class NexoraDbContextModelTests
             .Select(type => type.GenericTypeArguments[0])
             .ToArray();
 
-        Assert.Equal(42, configuredTypes.Length);
+        Assert.Equal(38, configuredTypes.Length);
         Assert.Equal(configuredTypes.Select(type => type.FullName).Order(),
             model.GetEntityTypes().Select(entity => entity.ClrType.FullName).Order());
 
@@ -69,22 +134,19 @@ public class NexoraDbContextModelTests
             Assert.Equal("datetime2", lookup.FindProperty(nameof(ITracker.UpdatedAt))!.GetColumnType());
         });
 
-        IEntityType organisationGrant = model.FindEntityType(typeof(OrganisationRoleClaim))!;
-        Assert.Equal(nameof(OrganisationRoleClaim.Id), Assert.Single(organisationGrant.FindPrimaryKey()!.Properties).Name);
-        Assert.Contains(organisationGrant.GetIndexes(), x => x.IsUnique
-            && x.Properties.Select(property => property.Name).SequenceEqual(["OrganisationId", "RoleId", "PermissionId"]));
-        Assert.Equal(3, organisationGrant.GetForeignKeys().Count());
-        Assert.All(organisationGrant.GetForeignKeys(), x => Assert.Equal(DeleteBehavior.Restrict, x.DeleteBehavior));
-
-        Assert.Equal("OrganisationRoleClaims", organisationGrant.GetTableName());
-        IEntityType directClaim = model.FindEntityType(typeof(OrganisationUserClaim))!;
-        Assert.Equal("OrganisationUserClaims", directClaim.GetTableName());
-        Assert.Equal(nameof(OrganisationUserClaim.Id), Assert.Single(directClaim.FindPrimaryKey()!.Properties).Name);
-        Assert.Contains(directClaim.GetIndexes(), x => x.IsUnique
-            && x.Properties.Select(property => property.Name).SequenceEqual(["OrganisationMembershipId", "PermissionId"]));
-        Assert.Collection(directClaim.GetForeignKeys().OrderBy(x => x.Properties[0].Name),
-            x => Assert.Equal((typeof(OrganisationMembership), DeleteBehavior.Cascade), (x.PrincipalEntityType.ClrType, x.DeleteBehavior)),
-            x => Assert.Equal((typeof(Permission), DeleteBehavior.Restrict), (x.PrincipalEntityType.ClrType, x.DeleteBehavior)));
+        Assert.DoesNotContain(model.GetEntityTypes(), x => x.GetTableName() is "Permissions" or "OrganisationRoleClaims" or "OrganisationUserClaims");
+        IEntityType membership = model.FindEntityType(typeof(OrganisationMembership))!;
+        Assert.Null(membership.FindProperty("RoleId"));
+        Assert.Null(membership.FindProperty("OrganisationMembershipId"));
+        IEntityType assignment = model.FindEntityType(typeof(ApplicationUserRole))!;
+        Assert.Equal(nameof(ApplicationUserRole.Id), Assert.Single(assignment.FindPrimaryKey()!.Properties).Name);
+        IForeignKey membershipKey = Assert.Single(assignment.GetForeignKeys(), x => x.PrincipalEntityType == membership);
+        Assert.Equal(new[] { "OrganisationMembershipId", "UserId" }, membershipKey.Properties.Select(x => x.Name));
+        Assert.Equal(new[] { "Id", "UserId" }, membershipKey.PrincipalKey.Properties.Select(x => x.Name));
+        Assert.Contains(assignment.GetIndexes(), x => x.IsUnique && x.GetFilter() == "[OrganisationMembershipId] IS NULL"
+            && x.Properties.Select(p => p.Name).SequenceEqual(["UserId"]));
+        Assert.Contains(assignment.GetIndexes(), x => x.IsUnique && x.GetFilter() == "[OrganisationMembershipId] IS NOT NULL"
+            && x.Properties.Select(p => p.Name).SequenceEqual(["OrganisationMembershipId"]));
 
         IEntityType invitation = model.FindEntityType(typeof(OrganisationInvitation))!;
         Assert.Equal("binary(32)", invitation.FindProperty(nameof(OrganisationInvitation.TokenHash))!.GetColumnType());
@@ -123,7 +185,10 @@ public class NexoraDbContextModelTests
             migration => Assert.Equal("20261213004052_ScopeUserClaimBlacklistAndKeyDirectPermissions", migration),
             migration => Assert.EndsWith("_AddPlanEntitlementId", migration, StringComparison.Ordinal),
             migration => Assert.EndsWith("_RenameOrganisationPermissionTables", migration, StringComparison.Ordinal),
-            migration => Assert.Equal("20261215010246_AddOrganisationMembershipIsCurrent", migration));
+            migration => Assert.Equal("20261215010246_AddOrganisationMembershipIsCurrent", migration),
+            migration => Assert.EndsWith("_SimplifySubscriptionEntitlements", migration, StringComparison.Ordinal),
+            migration => Assert.EndsWith("_AddAccountRecoveryEmail", migration, StringComparison.Ordinal),
+            migration => Assert.EndsWith("_ConsolidateIdentityAuthorisation", migration, StringComparison.Ordinal));
         Assert.False(context.Database.HasPendingModelChanges());
 
         string script = context.GetService<IMigrator>().GenerateScript();
@@ -181,13 +246,13 @@ public class NexoraDbContextModelTests
         IEntityType claim = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(ApplicationRoleClaim))!;
         Assert.Equal(typeof(int), Assert.Single(claim.FindPrimaryKey()!.Properties).ClrType);
         Assert.Equal(256, claim.FindProperty(nameof(ApplicationRoleClaim.ClaimType))!.GetMaxLength());
-        Assert.Equal(2048, claim.FindProperty(nameof(ApplicationRoleClaim.ClaimValue))!.GetMaxLength());
+        Assert.Equal(256, claim.FindProperty(nameof(ApplicationRoleClaim.ClaimValue))!.GetMaxLength());
         Assert.Equal("varchar(36)", claim.FindProperty(nameof(ApplicationRoleClaim.MenuId))!.GetColumnType());
 
         Assert.Collection(claim.GetForeignKeys().OrderBy(x => x.IsRequired),
             menu => { Assert.Equal(typeof(Menu), menu.PrincipalEntityType.ClrType); Assert.False(menu.IsRequired); Assert.Equal(DeleteBehavior.Restrict, menu.DeleteBehavior); },
             role => { Assert.Equal(typeof(ApplicationRole), role.PrincipalEntityType.ClrType); Assert.True(role.IsRequired); Assert.Equal(DeleteBehavior.Cascade, role.DeleteBehavior); });
-        Assert.Contains(claim.GetIndexes(), x => x.Properties.Select(p => p.Name).SequenceEqual(["RoleId", "MenuId"]));
+        Assert.Contains(claim.GetIndexes(), x => x.IsUnique && x.Properties.Select(p => p.Name).SequenceEqual(["RoleId", "MenuId", "ClaimType", "ClaimValue"]));
         Assert.Contains(claim.GetIndexes(), x => x.Properties.Select(p => p.Name).SequenceEqual(["MenuId"]));
     }
 

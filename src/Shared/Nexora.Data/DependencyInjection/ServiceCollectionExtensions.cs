@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Identity;
 using Nexora.Models.Entities.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -28,8 +29,10 @@ public static class ServiceCollectionExtensions
             options.UseSqlServer(database.BuildConnectionString(configuration.GetConnectionString("Nexora")));
         });
 
+        services.AddAuthentication();
+        services.AddDataProtection();
         services.AddIdentityCore<ApplicationUser>(options => options.User.RequireUniqueEmail = true)
-            .AddRoles<ApplicationRole>().AddEntityFrameworkStores<NexoraDbContext>();
+            .AddRoles<ApplicationRole>().AddSignInManager().AddEntityFrameworkStores<NexoraDbContext>().AddDefaultTokenProviders();
 
         return services;
     }

@@ -36,7 +36,7 @@ public class OrganisationQrUsageConfiguration : IEntityTypeConfiguration<Organis
             .IsUnique();
 
         builder.HasOne(usage => usage.Organisation)
-            .WithOne()
+            .WithOne(principal => principal.QrUsage)
             .HasForeignKey<OrganisationQrUsage>(
                 usage => usage.OrganisationId)
             .OnDelete(DeleteBehavior.Restrict);

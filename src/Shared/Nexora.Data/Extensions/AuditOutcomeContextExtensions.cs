@@ -13,5 +13,5 @@ internal static class AuditOutcomeContextExtensions
         SuccessOutcomeId(outcomes).SingleAsync(cancellationToken);
 
     private static IQueryable<int> SuccessOutcomeId(DbSet<AuditOutcome> outcomes) =>
-        outcomes.AsNoTracking().Where(outcome => outcome.Code == SeedingConstants.AuditOutcomes.SuccessCode).Select(outcome => outcome.Id);
+        outcomes.AsNoTracking().Where(outcome => outcome.Code == AppConstants.AuditOutcomes.SuccessCode).Select(outcome => outcome.Id);
 }

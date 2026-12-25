@@ -25,16 +25,6 @@ public class AddClaimsToMenuRequestValidator : AbstractValidator<AddClaimsToMenu
     }
 }
 
-public class MenuItemsRequestValidator : AbstractValidator<MenuItemsRequest>
-{
-    public MenuItemsRequestValidator()
-    {
-        RuleFor(x => x.Claims).Cascade(CascadeMode.Stop).NotEmpty().WithMessage("Provide at least one claim.")
-            .Must(x => x.Distinct(StringComparer.OrdinalIgnoreCase).Count() == x.Count).WithMessage("Claim values must be unique.");
-        RuleForEach(x => x.Claims).NotEmpty().MaximumLength(128);
-    }
-}
-
 public class GetMenuClaimsRequestValidator : AbstractValidator<GetMenuClaimsRequest>
 {
     public GetMenuClaimsRequestValidator()

@@ -10,20 +10,29 @@
 | `USER_TYPE` | 1 | `SeedUserTypeData` |
 | `ROLE_TYPE` | 1 | `SeedRoleTypeData` |
 | `QR_CODE_TYPE` | 1 | `SeedQrCodeTypeData` |
+| `PLAN` | 1 | `SeedPlanData` |
+| `INFORMATION_UPDATE_PERMISSIONS` | 1 | Seeds both update permission catalogue entries and the Platform Super Admin Staff grant. |
+| `STATUS_TOGGLE_PERMISSIONS` | 1 | Adds the two Platform status toggle permissions and grants them to the system-defined Super Admin. Existing grants and menus are preserved. |
+| `INFORMATION_READ_PERMISSIONS` | 1 | Adds the Staff profile read permission and its Super Admin Platform grant. |
+| `ORGANISATION_READ_PERMISSION` | 1 | Adds the Organisation details permission and the Super Admin Platform grant for the same endpoint. |
+| `AUDIT_READ_PERMISSION` | 1 | Adds the Platform audit read permission and grants it to Super Admin. |
+| `SCOPED_IDENTITY_ROLE_CLAIMS` | 1 | Seeds the Organisation selection claim on Owner, Admin and Member, and the Platform Staff creation and user organisation read claims on Super Admin. |
+| `SCOPED_MENU_CLAIMS` | 1 | Adds missing Platform and Organisation endpoint associations to the Administration menu, including Organisation selection and user organisation lookup. Preserves existing associations and does not create role or user grants. |
+| `PLAN_ENTITLEMENT` | 1 | `SeedPlanData`, depending on `PLAN` version 1 |
 | `SUBSCRIPTION_STATUS` | 1 | `SeedSubscriptionStatusData` |
 | `INVOICE_STATUS` | 1 | `SeedInvoiceStatusData` |
 | `PAYMENT_STATUS` | 1 | `SeedPaymentStatusData` |
 | `GENDER` | 1 | `SeedGenderData` |
 | `ROLE` | 1 | `SeedRoleData` |
-| `CUSTOMER_ROLE` | 1 | `SeedRoleData` |
 | `ROLE_CLAIMS` | 1 | `SeedAdministrationData` |
 | `MENU` | 1 | `SeedAdministrationData` |
+| `ROLE` | 2 | `SeedRoleData` |
 
 `SeedValidationExtensions.Validate` checks required definitions, duplicate lookup codes, required names and descriptions, and role scopes. Each lookup operation also validates its own definition codes before staging rows. Duplicate codes in those definitions fail case-insensitively, including when the code is already in the database. A single definition that matches a stored code is skipped. The coordinator validates positive versions, unique operation keys, unique dependencies, dependency order and the presence of the preceding version. `SeedOperation` holds a read-only copy of its dependency list.
 
-`SeedBatch` materialises each required catalogue projection on first access, using no-tracking queries. Lookup classes supply typed code selectors for the SQL projection and for EF's tracked entities. Foundational definitions insert missing records with `IsSystemDefined` set and preserve existing names and descriptions. The DbContext applies `ITracker` metadata to all nine foundation catalogues, including audit outcomes. Automatic auditing remains governed by `IAuditable`. The [DbContext save pipeline](dbcontext.md#system-defined-lookup-protection) enforces lookup protection for seeding and application writes. Role-type seeding and role seeding share a code-to-ID projection. Role seeding loads role IDs, codes, role-type IDs and normalised names once. Tracked additions are visible to later operations before persistence. An operation that requires an intermediate save calls `SeedBatch.SaveChangesAsync`. Only after the context finishes both application and audit persistence does the batch record generated role-type IDs and retain successfully inserted role and lookup codes. Code comparisons are case-insensitive, and conflicting role or role-type codes report the catalogue and code. A staged role type can be referenced through its navigation property while its ID is temporary. Seed validation and the Fluent API share the same code length limit. Completed or unrelated catalogues remain unloaded unless a pending operation needs them as a dependency.
+`SeedBatch` materialises each required catalogue projection on first access, using no-tracking queries. Lookup classes supply typed code selectors for the SQL projection and for EF's tracked entities. Initial catalogue operations insert missing records and preserve existing names and descriptions. System lookup seeds mark inserted records as system-defined. The DbContext applies `ITracker` metadata to tracked catalogue records, including plans, features and audit outcomes. Automatic auditing remains governed by `IAuditable`. The [DbContext save pipeline](dbcontext.md#system-defined-lookup-protection) enforces lookup protection for seeding and application writes. Role-type seeding and role seeding share a code-to-ID projection. Role seeding loads role IDs, codes, role-type IDs and normalised names once. Tracked additions are visible to later operations before persistence. An operation that requires an intermediate save calls `SeedBatch.SaveChangesAsync`. Only after the context finishes both application and audit persistence does the batch record generated role-type IDs and retain successfully inserted role and lookup codes. Code comparisons are case-insensitive, and conflicting role or role-type codes report the catalogue and code. A staged role type can be referenced through its navigation property while its ID is temporary. System lookup code validation and its Fluent API mappings share the same length limit. Completed or unrelated catalogues remain unloaded unless a pending operation needs them as a dependency.
 
-Numeric lookup IDs are database-generated. Roles use the persisted role-type ID when available and a navigation to the staged parent otherwise. EF inserts a staged parent before its dependent rows and propagates the generated key in the same save. Roles preserve existing Identity IDs and use `RoleManager<ApplicationRole>` to stage missing roles. `ROLE` depends on `ROLE_TYPE` and `AUDIT_OUTCOME` because its writes require a valid role scope and the success outcome for automatic auditing.
+Numeric lookup IDs are database-generated. Roles use the persisted role-type ID when available and a navigation to the staged parent otherwise. EF inserts a staged parent before its dependent rows and propagates the generated key in the same save. Roles preserve existing Identity IDs and use `RoleManager<ApplicationRole>` to stage missing roles. `ROLE` version 1 depends on `ROLE_TYPE` and `AUDIT_OUTCOME` because its writes require a valid role scope and the success outcome for automatic auditing.
 
 ## Execution
 
@@ -118,6 +127,10 @@ sequenceDiagram
 
 In Development, `InitializeDevelopmentDatabaseAsync` validates initial account settings, applies pending migrations through EF and then calls the seed coordinator for a configured SQL Server LocalDB target. `DatabaseInitialization:Automatic` controls this behaviour and defaults to true. A later Development startup checks the migration state and `SeedHistory`; completed seed bodies remain skipped.
 
+Role version 2 updates the six system role names in place using their existing codes. Identity normalisation produces the corresponding uppercase values, including `SUPER-ADMIN`. Role IDs and their foreign-key relationships are preserved. The rename and its SeedHistory record commit together. A conflicting Identity role name causes the seed transaction to roll back.
+
+`PLAN` version 1 seeds `FREE`. `PLAN_ENTITLEMENT` version 1 resolves the plan by code, including a plan staged in the same transaction. It inserts a missing entitlement with five static slots, two dynamic slots and advanced analytics disabled. Existing plans and entitlements keep their values. The retired `FEATURE` version 1 is absent from the active registry, has no dependants, and remains in `SeedHistory` wherever it already completed.
+
 Production startup performs no automatic migration or seeding. Schema migrations are applied separately through database tooling. The explicit `--seed-reference-data` command runs the coordinator against the migrated database, and exits. Early migrations contain the historical reference baseline. The current model leaves reference-data inserts to the versioned coordinator. Seed history tracks completion of the operational check independently of EF migration history. [Migrations](migrations.md)
 
 A new lookup table adds its schema migration and a registered seed operation after any prerequisites. An addition to an existing catalogue uses a new version of its existing operation code, stages the new values and retains earlier registrations. The completion key is the operation code and version, independent of lookup row IDs.
@@ -158,7 +171,7 @@ erDiagram
     AspNetRoles ||..o{ AspNetUserRoles : assigns
     AspNetRoles ||..o{ AspNetRoleClaims : grants
     Menus ||..o{ MenuClaims : requires
-    Permissions ||..o{ MenuClaims : links
+    RoleTypes ||..o{ MenuClaims : scopes
 ```
 
 ```mermaid

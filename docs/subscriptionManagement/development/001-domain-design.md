@@ -34,6 +34,6 @@ The design includes membership uniqueness, organisation ownership, current subsc
 
 **Design specified** — tenant authorisation, lifecycle operations and entitlement evaluation.
 
-**Not implemented** — application services, persistence runtime and automated business tests.
+**Milestone scope** � This entry records the initial implementation. The [module architecture](../architecture.md#implementation-status) records the current status.
 
 [SubscriptionManagement architecture](../architecture.md) · [SubscriptionManagement decisions](../decisions.md)

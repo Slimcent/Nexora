@@ -1,3 +1,4 @@
+using Nexora.Models.Entities.Payments;
 using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.SubscriptionManagement;
@@ -19,4 +20,6 @@ public class Subscription : ITracker, IAuditable
     public Organisation Organisation { get; set; } = null!;
     public Plan Plan { get; set; } = null!;
     public SubscriptionStatus Status { get; set; } = null!;
+    public ICollection<SubscriptionHistory> Histories { get; set; } = new List<SubscriptionHistory>();
+    public ICollection<Invoice> Invoices { get; set; } = new List<Invoice>();
 }

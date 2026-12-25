@@ -16,6 +16,7 @@ public class ApplicationUserConfiguration : IEntityTypeConfiguration<Application
         builder.Property(user => user.UserName).HasMaxLength(256).IsUnicode();
         builder.Property(user => user.NormalizedUserName).HasMaxLength(256).IsUnicode();
         builder.Property(user => user.Email).HasMaxLength(256).IsUnicode();
+        builder.Property(user => user.RecoveryEmail).HasMaxLength(256).IsUnicode();
         builder.Property(user => user.NormalizedEmail).HasMaxLength(256).IsUnicode();
         builder.Property(user => user.ConcurrencyStamp).IsConcurrencyToken();
 

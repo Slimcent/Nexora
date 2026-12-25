@@ -20,4 +20,5 @@ public class QrCode : ITracker, IAuditable
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public QrCodeType Type { get; set; } = null!;
     public Organisation Organisation { get; set; } = null!;
+    public ICollection<QrScanRecord> ScanRecords { get; set; } = new List<QrScanRecord>();
 }

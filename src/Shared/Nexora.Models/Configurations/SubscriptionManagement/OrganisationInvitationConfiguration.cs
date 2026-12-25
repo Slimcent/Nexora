@@ -22,8 +22,8 @@ public class OrganisationInvitationConfiguration : IEntityTypeConfiguration<Orga
         builder.HasIndex(x => x.TokenHash).IsUnique();
         builder.HasIndex(x => x.ExpiresAt);
 
-        builder.HasOne(x => x.Organisation).WithMany().HasForeignKey(x => x.OrganisationId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne(x => x.Role).WithMany().HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Organisation).WithMany(principal => principal.Invitations).HasForeignKey(x => x.OrganisationId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Role).WithMany(principal => principal.OrganisationInvitations).HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Restrict);
 
         TrackerProperties.Configure(builder);
     }

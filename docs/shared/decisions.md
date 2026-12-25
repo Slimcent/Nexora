@@ -192,4 +192,5 @@ An endpoint registration does not determine its role type or grant access. Keepi
 | `NexoraDbContext`, SQL Server registration, automatic tracking and shared persistence tests | Implemented |
 | Repository, Unit of Work and explicit transactions | Implemented |
 | Audit capture and tenant-aware operations | Design specified |
-| Migrations, audit processing and module business tests | Not implemented |
+| SQL Server migrations and shared audit processing | Implemented |
+| QR and subscription runtime business tests | Planned |

@@ -12,10 +12,15 @@ public class OrganisationMembershipConfiguration : IEntityTypeConfiguration<Orga
         builder.ToTable("OrganisationMemberships");
         builder.HasKey(membership => membership.Id);
 
+        builder.HasAlternateKey(membership => new
+        {
+            membership.Id,
+            membership.UserId
+        });
+
         builder.Property(membership => membership.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
         builder.Property(membership => membership.OrganisationId).HasMaxLength(36).IsUnicode(false);
         builder.Property(membership => membership.UserId).HasMaxLength(36).IsUnicode(false);
-        builder.Property(membership => membership.RoleId).HasMaxLength(36).IsUnicode(false).IsConcurrencyToken();
         builder.Property(membership => membership.Active).IsConcurrencyToken();
 
         builder.Property(membership => membership.IsCurrent)
@@ -23,6 +28,7 @@ public class OrganisationMembershipConfiguration : IEntityTypeConfiguration<Orga
             .HasDefaultValue(false);
 
         builder.HasIndex(membership => membership.UserId);
+
         builder.HasIndex(membership => membership.UserId, "IX_OrganisationMembership_CurrentUser")
             .IsUnique()
             .HasDatabaseName("IX_OrganisationMembership_CurrentUser")
@@ -39,14 +45,8 @@ public class OrganisationMembershipConfiguration : IEntityTypeConfiguration<Orga
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(membership => membership.User)
-            .WithMany()
+            .WithMany(principal => principal.OrganisationMemberships)
             .HasForeignKey(membership => membership.UserId)
-            .IsRequired()
-            .OnDelete(DeleteBehavior.Restrict);
-
-        builder.HasOne(membership => membership.Role)
-            .WithMany()
-            .HasForeignKey(membership => membership.RoleId)
             .IsRequired()
             .OnDelete(DeleteBehavior.Restrict);
 

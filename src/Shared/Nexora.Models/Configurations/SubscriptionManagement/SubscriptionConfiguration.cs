@@ -23,17 +23,17 @@ public class SubscriptionConfiguration : IEntityTypeConfiguration<Subscription>
             .HasFilter("[IsCurrent] = 1");
 
         builder.HasOne(subscription => subscription.Organisation)
-            .WithMany()
+            .WithMany(principal => principal.Subscriptions)
             .HasForeignKey(subscription => subscription.OrganisationId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(subscription => subscription.Plan)
-            .WithMany()
+            .WithMany(principal => principal.Subscriptions)
             .HasForeignKey(subscription => subscription.PlanId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(subscription => subscription.Status)
-            .WithMany()
+            .WithMany(principal => principal.Subscriptions)
             .HasForeignKey(subscription => subscription.SubscriptionStatusId)
             .OnDelete(DeleteBehavior.Restrict);
 

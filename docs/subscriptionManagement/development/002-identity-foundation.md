@@ -24,4 +24,4 @@ The role-type foreign key identifies a role's scope. Global role assignments and
 
 **Implemented** — Identity models, seeds and Fluent API mappings.
 
-**Not implemented** — `NexoraDbContext`, migrations, Identity service registration, assignment operations and permission evaluation.
+**Milestone scope** � This entry records the initial implementation. The [module architecture](../architecture.md#implementation-status) records the current status.

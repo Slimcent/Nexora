@@ -24,5 +24,37 @@ namespace Nexora.Models.Extensions
 
             return jwt;
         }
+
+        public static EmailSettings Validate(this EmailSettings email)
+        {
+            if (string.IsNullOrWhiteSpace(email.Server))
+                throw new InvalidOperationException("The email server was not found.");
+
+            if (string.IsNullOrWhiteSpace(email.AppUrl))
+                throw new InvalidOperationException("The App URL was not found.");
+
+            if (string.IsNullOrWhiteSpace(email.SenderEmail))
+                throw new InvalidOperationException("The sender email was not found.");
+
+            if (string.IsNullOrWhiteSpace(email.SenderName))
+                throw new InvalidOperationException("The sender name was not found.");
+
+            if (string.IsNullOrWhiteSpace(email.Password))
+                throw new InvalidOperationException("The sender password was not found.");
+
+            if (email.Port <= 0 || email.Port > 65535)
+                throw new InvalidOperationException("The email port must be between 1 and 65535.");
+
+            if (!Uri.TryCreate(email.AppUrl, UriKind.Absolute, out Uri? address) ||
+                address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0 ||
+                address.Query.Length != 0 || address.Fragment.Length != 0)
+                throw new InvalidOperationException("The App URL must be an absolute HTTP or HTTPS URL without credentials, a query or a fragment.");
+
+            if (!System.Net.Mail.MailAddress.TryCreate(email.SenderEmail, out System.Net.Mail.MailAddress? sender) ||
+                sender.Address != email.SenderEmail)
+                throw new InvalidOperationException("The sender email must be a valid email address.");
+
+            return email;
+        }
     }
 }

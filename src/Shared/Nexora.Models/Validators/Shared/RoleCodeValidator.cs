@@ -7,8 +7,8 @@ public sealed class RoleCodeValidator : AbstractValidator<string>
 {
     public RoleCodeValidator()
     {
-        RuleFor(code => code).Must(code => code.Trim().Length <= SeedingConstants.MaxCodeLength
+        RuleFor(code => code).Must(code => code.Trim().Length <= AppConstants.MaxCodeLength
                 && code.Trim().All(character => char.IsAsciiLetterOrDigit(character) || character == '_'))
-            .WithMessage($"Use up to {SeedingConstants.MaxCodeLength} letters, digits or underscores.");
+            .WithMessage($"Use up to {AppConstants.MaxCodeLength} letters, digits or underscores.");
     }
 }

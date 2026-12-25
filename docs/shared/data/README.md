@@ -59,10 +59,10 @@ The shared project hosts isolated claims-extension and pagination unit tests und
 | `MenuServiceTests` | Menu lifecycle and deletion restrictions, scoped claim additions and reactivation, selected deletion and toggling, paging, response fields, mapping and structured logs. |
 | `RoleClaimServiceTests` | Role and claim operations, organisation scope, Owner protection, role pagination and DI-resolved AutoMapper configuration validation. |
 | `ValidationFilterTests` | HTTP 400 response shape, grouped and deduplicated errors, cancellation, action short-circuiting, multiple arguments, and MVC malformed-body handling. |
-| `RoleClaimsApiTests` | Controller delegation, all 38 controller operation IDs, route-template equality, registry and schema coverage, route-name retrieval, and permission code format, uniqueness and coverage. |
+| `RoleClaimsApiTests` | Controller delegation, controller operation IDs, route-template equality, registry and schema coverage, route-name retrieval, and permission code format, uniqueness and coverage. |
 | Pagination, repository and SQL Server tests | Offset boundaries and metadata, relational ordering, cursor continuation and filter binding, and migration backfill and rollback checks. |
 
-Verification ran `dotnet test Nexora.slnx --no-build -m:1 -v:minimal` with `NEXORA_SQLSERVER_TEST_CONNECTION` targeting LocalDB. The run used the existing Debug build and isolated test databases. Results were 23 caching tests passed and 376 shared tests passed, with no failures and eight existing skipped role-service tests. The skipped scenarios were not verified by this run.
+The 17 December 2026 Release verification passed 755 tests with zero failures and zero skips. The build had zero warnings and zero errors. This run covers the simplified subscription model, legacy data upgrade and versioned FREE entitlement seed. The eight restored role-service cases execute as part of the shared suite. SQL Server migration and concurrency cases use isolated LocalDB databases configured with `NEXORA_SQLSERVER_TEST_CONNECTION`. See [testing architecture](../architecture.md#10-testing-architecture) for the historical migration timeout observation.
 
 ## Implementation status
 
@@ -74,6 +74,6 @@ Verification ran `dotnet test Nexora.slnx --no-build -m:1 -v:minimal` with `NEXO
 | Foundation lookup baseline and idempotent repair | Implemented |
 | Repository, Unit of Work and explicit transaction API | Implemented |
 | Automatic audit recording through the context save lifecycle | Implemented |
-| Identity runtime authentication | Not implemented |
+| Identity persistence and JWT bearer validation for protected endpoints | Implemented |
 
 [Database schema](../../database/README.md)

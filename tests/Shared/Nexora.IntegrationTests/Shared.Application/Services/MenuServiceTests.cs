@@ -116,7 +116,10 @@ public class MenuServiceTests
         Assert.True((await service.AddMenuClaim(selected)).IsSuccess);
         Assert.True((await service.ActivationToggleMenuClaim(selected)).IsSuccess);
         Assert.True((await service.ActivationToggleMenuClaim(selected)).IsSuccess);
-        Assert.Equal(new[] { "Operations" }, (await service.GetMenuItems(["one"])).Value!);
+        MenuClaimsResponse menuItem = Assert.Single((await service.GetMenuItems([new ClaimMenuResponse { Claim = "one" }], roleTypes[0])).Value!);
+        Assert.Equal(menu.Id, menuItem.MenuId);
+        Assert.Equal("Operations", menuItem.Menu);
+        Assert.Equal("one", Assert.Single(menuItem.Claims));
 
         Assert.True((await service.DeleteMenuClaim(selected)).IsSuccess);
         Assert.Equal(ResultStatus.NotFound, (await service.ActivationToggleMenuClaim(selected)).Status);

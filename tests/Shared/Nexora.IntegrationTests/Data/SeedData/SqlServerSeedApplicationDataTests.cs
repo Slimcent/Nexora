@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using System.Data.Common;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -16,6 +17,7 @@ using Nexora.Caching.Extensions;
 using Nexora.Data.Context;
 using Nexora.Data.DependencyInjection;
 using Nexora.Data.SeedData;
+using Nexora.IntegrationTests.Data.Context;
 using Nexora.Models.Configurations;
 using Nexora.Models.Constants;
 using Nexora.Models.Dtos.Requests;
@@ -37,6 +39,115 @@ namespace Nexora.IntegrationTests.Data.SeedData;
 
 public class SqlServerSeedApplicationDataTests
 {
+    [SqlServerTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubscriptionReferenceSeedsAreRepeatableAndPreserveExistingRecords(bool existingCatalogue)
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await context.Database.MigrateAsync();
+        SeedOperation[] previous = SeedApplicationData.Operations.Where(x =>
+            x.Key != SeedingConstants.Operations.PlanV1 && x.Key != SeedingConstants.Operations.PlanEntitlementV1).ToArray();
+        await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, previous, CancellationToken.None);
+        long[] existingStatuses = await context.SubscriptionStatuses.OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync();
+
+        PlanEntitlement? existingEntitlement = null;
+        if (existingCatalogue)
+        {
+            context.SeedHistory.Add(new Nexora.Models.Entities.Shared.SeedHistory { Code = "FEATURE", Version = 1, CompletedAt = DateTime.UtcNow });
+            Plan existingPlan = new() { Code = "FREE", Name = "Existing free plan", Active = false };
+            existingEntitlement = new PlanEntitlement { Plan = existingPlan, MaxStaticQrCodes = null, MaxDynamicQrCodes = 0, AdvancedAnalyticsEnabled = true };
+            context.PlanEntitlements.Add(existingEntitlement);
+            await context.SaveChangesAsync();
+        }
+
+        Dictionary<long, DateTime> priorHistory = await context.SeedHistory.ToDictionaryAsync(x => x.Id, x => x.CompletedAt);
+        await SeedApplicationData.EnsurePopulated(context);
+        await SeedApplicationData.EnsurePopulated(context);
+
+        Plan plan = await context.Plans.AsNoTracking().Include(x => x.Entitlement).SingleAsync();
+        Assert.Equal("FREE", plan.Code);
+        Assert.Equal(existingCatalogue ? "Existing free plan" : "Free", plan.Name);
+        Assert.Equal(!existingCatalogue, plan.Active);
+        PlanEntitlement entitlement = Assert.IsType<PlanEntitlement>(plan.Entitlement);
+        Assert.Equal(existingCatalogue ? (long?)null : 5L, entitlement.MaxStaticQrCodes);
+        Assert.Equal(existingCatalogue ? 0L : 2L, entitlement.MaxDynamicQrCodes);
+        Assert.Equal(existingCatalogue, entitlement.AdvancedAnalyticsEnabled);
+        if (existingEntitlement is not null)
+        {
+            Assert.Equal(existingEntitlement.Id, entitlement.Id);
+            Assert.Equal(existingEntitlement.PlanId, plan.Id);
+        }
+
+        Assert.Empty(await context.Subscriptions.ToListAsync());
+        Assert.Equal(existingStatuses, await context.SubscriptionStatuses.OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync());
+        Assert.Equal(SeedApplicationData.Operations.Count + (existingCatalogue ? 1 : 0), await context.SeedHistory.CountAsync());
+        Assert.Single(await context.SeedHistory.Where(x => x.Code == "PLAN_ENTITLEMENT" && x.Version == 1).ToListAsync());
+        Dictionary<long, DateTime> currentHistory = await context.SeedHistory.ToDictionaryAsync(x => x.Id, x => x.CompletedAt);
+        foreach (KeyValuePair<long, DateTime> entry in priorHistory)
+        {
+            Assert.Equal(entry.Value, currentHistory[entry.Key]);
+        }
+    }
+
+    [SqlServerFact]
+    public async Task RoleVersionTwoRenamesExistingSystemRolesWithoutChangingAssignmentsOrPermissions()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await context.Database.MigrateAsync();
+        SeedOperation[] previous = SeedApplicationData.Operations.Where(x => x.Key != SeedingConstants.Operations.RoleV2).ToArray();
+        await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, previous, CancellationToken.None);
+
+        (string Code, string OldName, string Name, long RoleTypeId)[] expected =
+        [
+            ("SUPPORT", "Support", "support", 1),
+            ("SUPER_ADMIN", "SuperAdmin", "super-admin", 1),
+            ("OWNER", "Owner", "owner", 2),
+            ("ADMIN", "Admin", "admin", 2),
+            ("MEMBER", "Member", "member", 2)
+        ];
+        Dictionary<string, ApplicationRole> original = await context.Roles.Where(x => x.IsSystemDefined).ToDictionaryAsync(x => x.Code);
+        foreach ((string code, string oldName, _, _) in expected)
+        {
+            original[code].Name = oldName;
+            original[code].NormalizedName = oldName.ToUpperInvariant();
+        }
+
+        long userTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
+        ApplicationUser user = new() { UserName = "role-rename-user", UserTypeId = userTypeId };
+        user.UserRoles.Add(new ApplicationUserRole { RoleId = original["SUPER_ADMIN"].Id });
+        Organisation organisation = new() { Name = "Existing organisation" };
+        OrganisationMembership membership = new() { Organisation = organisation, User = user };
+        context.UserRoles.Add(new ApplicationUserRole { User = user, RoleId = original["OWNER"].Id, OrganisationMembership = membership });
+        context.Add(membership);
+        context.Roles.Add(new ApplicationRole { Name = "custom-role", NormalizedName = "CUSTOM-ROLE", Code = "CUSTOM_TEST", RoleTypeId = 1 });
+        await context.SaveChangesAsync();
+
+        int[] claims = await context.RoleClaims.Where(x => x.RoleId == original["SUPER_ADMIN"].Id).OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync();
+        Assert.NotEmpty(claims);
+
+        await SeedApplicationData.EnsurePopulated(context);
+        await SeedApplicationData.EnsurePopulated(context);
+
+        Dictionary<string, ApplicationRole> current = await context.Roles.AsNoTracking().Where(x => x.IsSystemDefined).ToDictionaryAsync(x => x.Code);
+        Assert.Equal(expected.Length, current.Count);
+        foreach ((string code, _, string name, long roleTypeId) in expected)
+        {
+            Assert.Equal(original[code].Id, current[code].Id);
+            Assert.Equal(roleTypeId, current[code].RoleTypeId);
+            Assert.Equal(name, current[code].Name);
+            Assert.Equal(name.ToUpperInvariant(), current[code].NormalizedName);
+        }
+
+        Assert.Equal(original["SUPER_ADMIN"].Id, await context.UserRoles.Where(x => x.UserId == user.Id && x.OrganisationMembershipId == null).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(original["OWNER"].Id, await context.UserRoles.Where(x => x.OrganisationMembershipId == membership.Id).Select(x => x.RoleId).SingleAsync());
+        Assert.Equal(claims, await context.RoleClaims.Where(x => x.RoleId == original["SUPER_ADMIN"].Id).OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync());
+        Assert.Equal("custom-role", await context.Roles.Where(x => x.Code == "CUSTOM_TEST").Select(x => x.Name).SingleAsync());
+        Assert.Equal(1, await context.SeedHistory.CountAsync(x => x.Code == "ROLE" && x.Version == 2));
+    }
+
     [SqlServerFact]
     public async Task OrganisationClaimTableRenamePreservesRecordsAndRelationshipsInBothDirections()
     {
@@ -45,48 +156,125 @@ public class SqlServerSeedApplicationDataTests
         const string previous = "20261213154111_AddPlanEntitlementId";
         IMigrator migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync(previous);
-        await SeedApplicationData.EnsurePopulated(context);
+        await SeedHistoricalIdentityReferences(context);
 
         ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         long userTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
         ApplicationUser user = new() { UserName = "claim-migration-user", UserTypeId = userTypeId };
         Organisation organisation = new() { Name = "Claim migration" };
-        OrganisationMembership membership = new() { User = user, Organisation = organisation, Role = role };
-        Permission permission = new() { Name = "Migration permission", ClaimValue = "claims-migrate", RoleTypeId = role.RoleTypeId };
-        context.AddRange(user, organisation, permission);
+        OrganisationMembership membership = new() { User = user, Organisation = organisation };
+        string permissionId = Guid.NewGuid().ToString();
+        await InsertHistoricalUser(context, user);
+        context.Add(organisation);
         await context.SaveChangesAsync();
         await InsertHistoricalMembership(context, membership.Id, organisation.Id, user.Id, role.Id);
+        await InsertHistoricalPermission(context, permissionId, role.RoleTypeId, "claims-migrate");
 
         string roleClaimId = Guid.NewGuid().ToString();
         string userClaimId = Guid.NewGuid().ToString();
         await context.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO [OrganisationRolePermissions] ([Id], [OrganisationId], [RoleId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
-            VALUES ({roleClaimId}, {organisation.Id}, {role.Id}, {permission.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            VALUES ({roleClaimId}, {organisation.Id}, {role.Id}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
             INSERT INTO [OrganisationUserPermissions] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
-            VALUES ({userClaimId}, {membership.Id}, {permission.Id}, 0, SYSUTCDATETIME(), SYSUTCDATETIME());
+            VALUES ({userClaimId}, {membership.Id}, {permissionId}, 0, SYSUTCDATETIME(), SYSUTCDATETIME());
             """);
 
         await migrator.MigrateAsync("20261214152110_RenameOrganisationPermissionTables");
-        OrganisationRoleClaim roleClaim = await context.OrganisationRoleClaims.AsNoTracking().Include(x => x.Permission).SingleAsync();
-        OrganisationUserClaim userClaim = await context.OrganisationUserClaims.AsNoTracking().SingleAsync();
-        string membershipId = await context.OrganisationUserClaims.Select(x => x.OrganisationMembership.Id).SingleAsync();
-        Assert.Equal((roleClaimId, organisation.Id, role.Id, permission.Id, true),
-            (roleClaim.Id, roleClaim.OrganisationId, roleClaim.RoleId, roleClaim.Permission.Id, roleClaim.Active));
-        Assert.Equal((userClaimId, membership.Id, permission.Id, false),
-            (userClaim.Id, membershipId, userClaim.PermissionId, userClaim.Active));
-        context.OrganisationRoleClaims.Add(new OrganisationRoleClaim { OrganisationId = organisation.Id, RoleId = role.Id, PermissionId = permission.Id });
-        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
-        context.ChangeTracker.Clear();
-        context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembershipId = membership.Id, PermissionId = permission.Id });
-        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
-        context.ChangeTracker.Clear();
+        Assert.Equal(roleClaimId, await context.Database.SqlQuery<string>($"""
+            SELECT [Id] AS [Value] FROM [OrganisationRoleClaims] WHERE [OrganisationId] = {organisation.Id}
+                AND [RoleId] = {role.Id} AND [PermissionId] = {permissionId} AND [Active] = 1
+            """).SingleAsync());
+        Assert.Equal(userClaimId, await context.Database.SqlQuery<string>($"""
+            SELECT [Id] AS [Value] FROM [OrganisationUserClaims] WHERE [OrganisationMembershipId] = {membership.Id}
+                AND [PermissionId] = {permissionId} AND [Active] = 0
+            """).SingleAsync());
+        SqlException duplicateRole = await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationRoleClaims] ([Id], [OrganisationId], [RoleId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {organisation.Id}, {role.Id}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """));
+        Assert.Equal(2601, duplicateRole.Number);
+        SqlException duplicateUser = await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationUserClaims] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {membership.Id}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """));
+        Assert.Equal(2601, duplicateUser.Number);
 
         await migrator.MigrateAsync(previous);
         Assert.Equal(roleClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationRolePermissions]").SingleAsync());
         Assert.Equal(userClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationUserPermissions]").SingleAsync());
         await migrator.MigrateAsync("20261214152110_RenameOrganisationPermissionTables");
-        Assert.Equal(roleClaimId, await context.OrganisationRoleClaims.Select(x => x.Id).SingleAsync());
-        Assert.Equal(userClaimId, await context.OrganisationUserClaims.Select(x => x.Id).SingleAsync());
+        Assert.Equal(roleClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationRoleClaims]").SingleAsync());
+        Assert.Equal(userClaimId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationUserClaims]").SingleAsync());
+    }
+
+    [SqlServerTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubscriptionSimplificationPreservesHistoryAndConvertsOnlySupportedEntitlements(bool unsupportedFeature)
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await context.GetService<IMigrator>().MigrateAsync("20261215010246_AddOrganisationMembershipIsCurrent");
+        SeedOperation[] previous = SeedApplicationData.Operations.Where(x => x.Key != SeedingConstants.Operations.PlanEntitlementV1).ToArray();
+        await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, previous, CancellationToken.None);
+
+        Plan plan = await context.Plans.SingleAsync();
+        SubscriptionStatus status = await context.SubscriptionStatuses.FirstAsync(x => x.Code == "ACTIVE");
+        Subscription subscription = new() { Organisation = new Organisation { Name = "Existing tenant" }, PlanId = plan.Id, SubscriptionStatusId = status.Id, StartsAt = DateTimeOffset.UtcNow, IsCurrent = true };
+        context.Subscriptions.Add(subscription);
+        await context.SaveChangesAsync();
+
+        string staticId = Guid.NewGuid().ToString();
+        string dynamicId = Guid.NewGuid().ToString();
+        string analyticsId = Guid.NewGuid().ToString();
+        string historyId = Guid.NewGuid().ToString();
+        string staticCode = unsupportedFeature ? "custom.feature" : "qr.static.max_count";
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [Features] ([Id], [Code], [Name], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({staticId}, {staticCode}, 'Static', 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   ({dynamicId}, 'qr.dynamic.max_count', 'Dynamic', 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   ({analyticsId}, 'qr.analytics.advanced', 'Analytics', 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            INSERT INTO [PlanEntitlements] ([Id], [PlanId], [FeatureId], [Enabled], [Limit], [Active], [CreatedAt], [UpdatedAt])
+            VALUES (CONVERT(varchar(36), NEWID()), {plan.Id}, {staticId}, 1, 25, 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   (CONVERT(varchar(36), NEWID()), {plan.Id}, {dynamicId}, 1, NULL, 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   (CONVERT(varchar(36), NEWID()), {plan.Id}, {analyticsId}, 1, NULL, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            INSERT INTO [SubscriptionChanges] ([Id], [SubscriptionId], [PreviousPlanId], [NewPlanId], [PreviousStatusId], [NewStatusId], [EffectiveAt], [Reason], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({historyId}, {subscription.Id}, {plan.Id}, {plan.Id}, {status.Id}, {status.Id}, SYSDATETIMEOFFSET(), 'Existing history', 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """);
+
+        if (unsupportedFeature)
+        {
+            SqlException exception = await Assert.ThrowsAsync<SqlException>(() => context.Database.MigrateAsync());
+            Assert.Equal(51000, exception.Number);
+            Assert.Equal(3, await context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [PlanEntitlements]").SingleAsync());
+            Assert.Equal(historyId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [SubscriptionChanges]").SingleAsync());
+            return;
+        }
+
+        await context.Database.MigrateAsync();
+        Assert.Equal(0, await context.Database.SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID('Features') IS NULL AND OBJECT_ID('SubscriptionChanges') IS NULL THEN 0 ELSE 1 END AS [Value]").SingleAsync());
+        SubscriptionHistory history = await context.SubscriptionHistories.AsNoTracking().SingleAsync();
+        Assert.Equal(historyId, history.Id);
+        Assert.Equal(subscription.Id, history.SubscriptionId);
+        Assert.Equal(plan.Id, history.PreviousPlanId);
+        Assert.Equal(plan.Id, history.NewPlanId);
+        Assert.Equal(status.Id, history.PreviousStatusId);
+        Assert.Equal(status.Id, history.NewStatusId);
+        Assert.Equal("Existing history", history.Reason);
+
+        await SeedApplicationData.EnsurePopulated(context);
+        PlanEntitlement entitlement = await context.PlanEntitlements.SingleAsync();
+        Assert.Equal(plan.Id, entitlement.PlanId);
+        Assert.Equal(25L, entitlement.MaxStaticQrCodes);
+        Assert.Null(entitlement.MaxDynamicQrCodes);
+        Assert.True(entitlement.AdvancedAnalyticsEnabled);
+
+        await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlRawAsync("UPDATE [PlanEntitlements] SET [MaxStaticQrCodes] = -1"));
+        await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlRawAsync("UPDATE [PlanEntitlements] SET [MaxDynamicQrCodes] = -1"));
+        await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlRawAsync("""
+            INSERT INTO [PlanEntitlements] ([Id], [PlanId], [AdvancedAnalyticsEnabled], [Active], [CreatedAt], [UpdatedAt])
+            SELECT CONVERT(varchar(36), NEWID()), [PlanId], 0, 1, SYSUTCDATETIME(), SYSUTCDATETIME() FROM [PlanEntitlements];
+            """));
     }
 
     [SqlServerFact]
@@ -98,30 +286,34 @@ public class SqlServerSeedApplicationDataTests
         IMigrator migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync(previous);
         Plan plan = new() { Code = "test-plan", Name = "Plan" };
-        Feature first = new() { Code = "test-first", Name = "First feature" };
-        Feature second = new() { Code = "test-second", Name = "Second feature" };
-        context.AddRange(plan, first, second);
+        context.Plans.Add(plan);
         await context.SaveChangesAsync();
+        string first = Guid.NewGuid().ToString();
+        string second = Guid.NewGuid().ToString();
 
         await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [Features] ([Id], [Code], [Name], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({first}, 'test-first', 'First feature', 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   ({second}, 'test-second', 'Second feature', 1, SYSUTCDATETIME(), SYSUTCDATETIME());
             INSERT INTO [PlanEntitlements] ([PlanId], [FeatureId], [Enabled], [Limit], [Active], [CreatedAt], [UpdatedAt])
-            VALUES ({plan.Id}, {first.Id}, 1, 25, 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
-                   ({plan.Id}, {second.Id}, 0, NULL, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            VALUES ({plan.Id}, {first}, 1, 25, 1, SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   ({plan.Id}, {second}, 0, NULL, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
             """);
 
-        await context.Database.MigrateAsync();
-        List<PlanEntitlement> entitlements = await context.Set<PlanEntitlement>().AsNoTracking().ToListAsync();
-        Assert.Equal(2, entitlements.Count);
-        Assert.All(entitlements, x => Assert.True(Guid.TryParseExact(x.Id, "D", out _)));
-        Assert.NotEqual(entitlements[0].Id, entitlements[1].Id);
-        Assert.Equal(25L, entitlements.Single(x => x.FeatureId == first.Id).Limit);
-        context.Add(new PlanEntitlement { PlanId = plan.Id, FeatureId = first.Id });
-        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
-        context.ChangeTracker.Clear();
+        const string withEntitlementIds = "20261213154111_AddPlanEntitlementId";
+        await migrator.MigrateAsync(withEntitlementIds);
+        List<string> ids = await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [PlanEntitlements]").ToListAsync();
+        Assert.Equal(2, ids.Distinct().Count());
+        Assert.All(ids, x => Assert.True(Guid.TryParseExact(x, "D", out _)));
+        Assert.Equal(25L, await context.Database.SqlQueryRaw<long>("SELECT [Limit] AS [Value] FROM [PlanEntitlements] WHERE [Enabled] = 1").SingleAsync());
+        await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [PlanEntitlements] ([Id], [PlanId], [FeatureId], [Enabled], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {plan.Id}, {first}, 1, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """));
 
         await migrator.MigrateAsync(previous);
-        await context.Database.MigrateAsync();
-        Assert.Equal(2, await context.Set<PlanEntitlement>().CountAsync());
+        await migrator.MigrateAsync(withEntitlementIds);
+        Assert.Equal(2, await context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [PlanEntitlements]").SingleAsync());
     }
 
     [SqlServerFact]
@@ -130,24 +322,27 @@ public class SqlServerSeedApplicationDataTests
         await using SeedDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
         await context.GetService<IMigrator>().MigrateAsync("20261211135026_RenamePermissionClaimValueAndKeyOrganisationRolePermissions");
-        await SeedApplicationData.EnsurePopulated(context);
+        await SeedHistoricalIdentityReferences(context);
         ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         long userTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
         ApplicationUser user = new() { UserName = "migration-user", UserTypeId = userTypeId };
         Organisation first = new() { Name = "First scope" };
         Organisation second = new() { Name = "Second scope" };
-        OrganisationMembership membership = new() { Organisation = first, User = user, RoleId = role.Id };
-        Permission read = new() { ClaimValue = "migrate-read", Name = "Read", RoleTypeId = role.RoleTypeId };
-        Permission write = new() { ClaimValue = "migrate-write", Name = "Write", RoleTypeId = role.RoleTypeId };
-        context.AddRange(user, first, second, read, write);
+        OrganisationMembership membership = new() { Organisation = first, User = user };
+        string readId = Guid.NewGuid().ToString();
+        string writeId = Guid.NewGuid().ToString();
+        await InsertHistoricalUser(context, user);
+        context.AddRange(first, second);
         await context.SaveChangesAsync();
         await InsertHistoricalMembership(context, membership.Id, first.Id, user.Id, role.Id);
 
-        foreach (Permission permission in new[] { read, write })
+        await InsertHistoricalPermission(context, readId, role.RoleTypeId, "migrate-read");
+        await InsertHistoricalPermission(context, writeId, role.RoleTypeId, "migrate-write");
+        foreach (string permissionId in new[] { readId, writeId })
         {
             await context.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO [OrganisationUserPermissions] ([OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
-                VALUES ({membership.Id}, {permission.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+                VALUES ({membership.Id}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
                 """);
         }
 
@@ -156,23 +351,116 @@ public class SqlServerSeedApplicationDataTests
         List<string> permissionIds = await context.Database.SqlQueryRaw<string>("SELECT [PermissionId] AS [Value] FROM [OrganisationUserPermissions]").ToListAsync();
         Assert.Equal(2, grantIds.Distinct().Count());
         Assert.All(grantIds, id => Assert.True(Guid.TryParseExact(id, "D", out _)));
-        Assert.Equal(new[] { read.Id, write.Id }.Order(), permissionIds.Order());
+        Assert.Equal(new[] { readId, writeId }.Order(), permissionIds.Order());
 
-        context.UserClaimBlacklist.AddRange(
-            new UserClaimBlacklist { UserId = user.Id, Claim = "migrate-read" },
-            new UserClaimBlacklist { UserId = user.Id, OrganisationId = first.Id, Claim = "migrate-read" },
-            new UserClaimBlacklist { UserId = user.Id, OrganisationId = second.Id, Claim = "migrate-read" });
-        await context.SaveChangesAsync();
-        Assert.Equal(3, await context.UserClaimBlacklist.CountAsync());
-        context.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, OrganisationId = second.Id, Claim = "MIGRATE-READ" });
-        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
-        context.ChangeTracker.Clear();
+        await InsertHistoricalBlacklist(context, user.Id, null, "migrate-read");
+        await InsertHistoricalBlacklist(context, user.Id, first.Id, "migrate-read");
+        await InsertHistoricalBlacklist(context, user.Id, second.Id, "migrate-read");
+        Assert.Equal(3, await context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [UserClaimBlacklist]").SingleAsync());
+        SqlException duplicateBlacklist = await Assert.ThrowsAsync<SqlException>(() => InsertHistoricalBlacklist(context, user.Id, second.Id, "MIGRATE-READ"));
+        Assert.Equal(2601, duplicateBlacklist.Number);
         SqlException duplicateGrant = await Assert.ThrowsAsync<SqlException>(() => context.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO [OrganisationUserPermissions] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
-            VALUES ({Guid.NewGuid().ToString()}, {membership.Id}, {read.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            VALUES ({Guid.NewGuid().ToString()}, {membership.Id}, {readId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
             """));
         Assert.Equal(2601, duplicateGrant.Number);
     }
+
+    [SqlServerFact]
+    public async Task ConsolidationRejectsLegacyRoleGrantsAndPreservesCompatibleAssignmentsAndClaims()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        IMigrator migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261218154553_AddAccountRecoveryEmail");
+        await SeedHistoricalIdentityReferences(context);
+        ApplicationRole admin = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.AdminCode);
+        ApplicationRole owner = await context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
+        long platformId = await context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
+        long customerTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        ApplicationRole formerCustomer = new() { Name = "customer", NormalizedName = "CUSTOMER", Code = "CUSTOMER", RoleTypeId = platformId, IsSystemDefined = true };
+        Organisation organisation = new() { Name = "Existing organisation" };
+        context.AddRange(formerCustomer, organisation);
+        await context.SaveChangesAsync();
+
+        ApplicationUser customer = new() { UserName = "migration-customer", UserTypeId = customerTypeId };
+        ApplicationUser ownerUser = new() { UserName = "migration-owner", UserTypeId = customerTypeId };
+        string customerMembership = Guid.NewGuid().ToString();
+        string ownerMembership = Guid.NewGuid().ToString();
+        string permissionId = Guid.NewGuid().ToString();
+        string legacyRoleGrantId = Guid.NewGuid().ToString();
+        const string claim = "migration-direct-claim";
+        await InsertHistoricalUser(context, customer);
+        await InsertHistoricalUser(context, ownerUser);
+        await InsertHistoricalMembership(context, customerMembership, organisation.Id, customer.Id, formerCustomer.Id);
+        await InsertHistoricalMembership(context, ownerMembership, organisation.Id, ownerUser.Id, owner.Id);
+        await InsertHistoricalPermission(context, permissionId, admin.RoleTypeId, claim);
+        await InsertHistoricalBlacklist(context, customer.Id, organisation.Id, claim);
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [AspNetUserRoles] ([UserId], [RoleId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({customer.Id}, {formerCustomer.Id}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            INSERT INTO [OrganisationUserClaims] ([Id], [OrganisationMembershipId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {customerMembership}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            INSERT INTO [OrganisationRoleClaims] ([Id], [OrganisationId], [RoleId], [PermissionId], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({legacyRoleGrantId}, {organisation.Id}, {owner.Id}, {permissionId}, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """);
+
+        SqlException blocked = await Assert.ThrowsAsync<SqlException>(() => migrator.MigrateAsync());
+        Assert.Equal(51007, blocked.Number);
+        Assert.Equal(legacyRoleGrantId, await context.Database.SqlQueryRaw<string>("SELECT [Id] AS [Value] FROM [OrganisationRoleClaims]").SingleAsync());
+        await context.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM [OrganisationRoleClaims] WHERE [Id] = {legacyRoleGrantId}");
+        await migrator.MigrateAsync();
+        context.ChangeTracker.Clear();
+
+        ApplicationUserRole customerRole = await context.UserRoles.SingleAsync(x => x.UserId == customer.Id);
+        Assert.Equal((customerMembership, admin.Id), (customerRole.OrganisationMembershipId, customerRole.RoleId));
+        ApplicationUserRole ownerRole = await context.UserRoles.SingleAsync(x => x.UserId == ownerUser.Id);
+        Assert.Equal((ownerMembership, owner.Id), (ownerRole.OrganisationMembershipId, ownerRole.RoleId));
+        Assert.False(await context.Roles.AnyAsync(x => x.Id == formerCustomer.Id));
+        ApplicationUserClaim directClaim = await context.UserClaims.SingleAsync(x => x.UserId == customer.Id);
+        Assert.Equal((customerMembership, SeedingConstants.Administration.ClaimType, claim, true),
+            (directClaim.OrganisationMembershipId, directClaim.ClaimType, directClaim.ClaimValue, directClaim.Active));
+        Assert.True(await context.UserClaimBlacklist.AnyAsync(x => x.UserId == customer.Id && x.OrganisationId == organisation.Id && x.Claim == claim));
+        Assert.Equal("Existing organisation", await context.Organisations.Where(x => x.Id == organisation.Id).Select(x => x.Name).SingleAsync());
+        Assert.Equal(0, await context.Database.SqlQueryRaw<int>("""
+            SELECT COUNT(*) AS [Value] FROM sys.tables WHERE [name] IN ('Permissions', 'OrganisationRoleClaims', 'OrganisationUserClaims')
+            """).SingleAsync());
+        Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+        Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    private static Task SeedHistoricalIdentityReferences(NexoraDbContext context) => SeedApplicationData.EnsurePopulated(context,
+        Seed.Foundation, SeedApplicationData.Operations.Where(x => x.Key == SeedingConstants.Operations.AuditOutcomeV1
+            || x.Key == SeedingConstants.Operations.UserTypeV1 || x.Key == SeedingConstants.Operations.RoleTypeV1
+            || x.Key == SeedingConstants.Operations.RoleV1).ToArray(), CancellationToken.None);
+
+    private static async Task<ApplicationUser> AddStaffCaller(NexoraDbContext context)
+    {
+        long staffTypeId = await context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
+        ApplicationUser caller = new() { UserName = "sql-test-caller", UserTypeId = staffTypeId };
+        context.Users.Add(caller);
+        await context.SaveChangesAsync();
+        return caller;
+    }
+
+    private static Task<int> InsertHistoricalPermission(NexoraDbContext context, string id, long roleTypeId, string claimValue) =>
+        context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [Permissions] ([Id], [RoleTypeId], [ClaimValue], [Name], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({id}, {roleTypeId}, {claimValue}, {claimValue}, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """);
+
+    private static Task<int> InsertHistoricalBlacklist(NexoraDbContext context, string userId, string? organisationId, string claim) =>
+        context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [UserClaimBlacklist] ([Id], [UserId], [OrganisationId], [Claim], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({Guid.NewGuid().ToString()}, {userId}, {organisationId}, {claim}, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """);
+
+    private static Task<int> InsertHistoricalUser(NexoraDbContext context, ApplicationUser user) =>
+        context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [AspNetUsers] ([Id], [UserTypeId], [UserName], [FirstName], [LastName], [Active], [CreatedAt], [UpdatedAt],
+                [EmailConfirmed], [PhoneNumberConfirmed], [TwoFactorEnabled], [LockoutEnabled], [AccessFailedCount])
+            VALUES ({user.Id}, {user.UserTypeId}, {user.UserName}, {user.FirstName}, {user.LastName}, 1, SYSUTCDATETIME(), SYSUTCDATETIME(), 0, 0, 0, 0, 0);
+            """);
 
     private static Task<int> InsertHistoricalMembership(NexoraDbContext context, string membershipId, string organisationId, string userId, string roleId) =>
         context.Database.ExecuteSqlInterpolatedAsync($"""
@@ -246,25 +534,26 @@ public class SqlServerSeedApplicationDataTests
         ApplicationRole platform = await reader.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.SupportCode);
         ApplicationRole organisationRole = await reader.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         Menu menu = new() { Name = "Concurrent claim updates" };
-        Organisation organisation = new() { Name = "Concurrent claim organisation" };
-        Permission permission = new() { ClaimValue = "concurrent-claim", Name = "Concurrent claim", RoleTypeId = organisationRole.RoleTypeId };
-        reader.AddRange(organisation, permission,
-            new MenuClaim { Menu = menu, RoleTypeId = platform.RoleTypeId, ClaimValue = permission.ClaimValue },
-            new MenuClaim { Menu = menu, RoleTypeId = organisationRole.RoleTypeId, ClaimValue = permission.ClaimValue });
+        const string claim = "concurrent-claim";
+        ApplicationUser caller = await AddStaffCaller(reader);
+        reader.AddRange(
+            new MenuClaim { Menu = menu, RoleTypeId = platform.RoleTypeId, ClaimValue = claim },
+            new MenuClaim { Menu = menu, RoleTypeId = organisationRole.RoleTypeId, ClaimValue = claim });
         await reader.SaveChangesAsync();
 
         await using WebApplication app = database.CreateApp(Environments.Production, services =>
         {
             IConfiguration config = new ConfigurationBuilder().Build();
             services.AddSharedServices(config).AddApplicationCaching(config);
+            services.AddSingleton<IHttpContextAccessor>(new AuthenticatedTestRequest(caller));
         });
 
         foreach (ApplicationRole role in new[] { platform, organisationRole })
         {
             UpdateRoleClaimsRequest request = new()
             {
-                RoleId = role.Id, RoleTypeId = role.RoleTypeId, OrganisationId = role.Id == organisationRole.Id ? organisation.Id : null,
-                Menus = [new MenuClaimsRequest { MenuId = menu.Id, Claims = [permission.ClaimValue] }]
+                RoleId = role.Id, RoleTypeId = role.RoleTypeId,
+                Menus = [new MenuClaimsRequest { MenuId = menu.Id, Claims = [claim] }]
             };
             await using AsyncServiceScope first = app.Services.CreateAsyncScope();
             await using AsyncServiceScope second = app.Services.CreateAsyncScope();
@@ -273,12 +562,13 @@ public class SqlServerSeedApplicationDataTests
             Result<bool>[] results = await Task.WhenAll(firstService.UpdateRoleClaims(request), secondService.UpdateRoleClaims(request));
             Assert.Contains(results, x => x.IsSuccess);
             Assert.All(results, x => Assert.True(x.IsSuccess || x.Status == ResultStatus.Conflict, x.Error));
-            Assert.True((await secondService.UpdateRoleClaims(request)).Value);
+            Result<bool> repeated = await secondService.UpdateRoleClaims(request);
+            Assert.True(repeated.IsSuccess);
+            Assert.True(repeated.Value);
         }
 
         Assert.Equal(1, await reader.RoleClaims.CountAsync(x => x.RoleId == platform.Id && x.MenuId == menu.Id));
-        Assert.Equal(1, await reader.OrganisationRoleClaims.CountAsync(x => x.OrganisationId == organisation.Id
-            && x.RoleId == organisationRole.Id && x.PermissionId == permission.Id));
+        Assert.Equal(1, await reader.RoleClaims.CountAsync(x => x.RoleId == organisationRole.Id && x.MenuId == menu.Id && x.ClaimValue == claim));
     }
 
     [SqlServerFact]
@@ -296,16 +586,18 @@ public class SqlServerSeedApplicationDataTests
         ApplicationUser second = new() { UserName = "retry-second", UserTypeId = customerTypeId };
         ApplicationUser newcomer = new() { UserName = "retry-newcomer", UserTypeId = customerTypeId };
         reader.AddRange(
-            new OrganisationMembership { Organisation = organisation, User = first, RoleId = ownerId },
-            new OrganisationMembership { Organisation = organisation, User = second, RoleId = ownerId },
+            new ApplicationUserRole { User = first, RoleId = ownerId, OrganisationMembership = new OrganisationMembership { Organisation = organisation, User = first } },
+            new ApplicationUserRole { User = second, RoleId = ownerId, OrganisationMembership = new OrganisationMembership { Organisation = organisation, User = second } },
             newcomer);
         await reader.SaveChangesAsync();
+        ApplicationUser caller = await AddStaffCaller(reader);
 
         RoleAssignmentCommitTimeout timeout = new();
         await using WebApplication app = database.CreateApp(Environments.Production, services =>
         {
             IConfiguration settings = new ConfigurationBuilder().Build();
             services.AddSharedServices(settings).AddApplicationCaching(settings);
+            services.AddSingleton<IHttpContextAccessor>(new AuthenticatedTestRequest(caller));
             services.AddScoped<NexoraDbContext>(_ => database.CreateRetryingContext(timeout));
         });
         await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
@@ -322,8 +614,8 @@ public class SqlServerSeedApplicationDataTests
         Assert.Equal(2, timeout.Attempts.Count);
         Assert.NotEqual(timeout.Attempts[0], timeout.Attempts[1]);
         Assert.Null(context.Database.CurrentTransaction);
-        Assert.Equal(1, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == ownerId && x.Active));
-        Assert.Equal(2, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == memberId && x.Active));
+        Assert.Equal(1, await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == ownerId && x.Active));
+        Assert.Equal(2, await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == memberId && x.Active));
     }
 
     private sealed class RoleAssignmentCommitTimeout : DbTransactionInterceptor
@@ -379,7 +671,8 @@ public class SqlServerSeedApplicationDataTests
         await SeedApplicationData.EnsurePopulated(reader);
         long platformId = await reader.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync();
         long organisationTypeId = await reader.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.OrganisationCode).Select(x => x.Id).SingleAsync();
-        long userTypeId = await reader.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        string targetUserType = organisationScope ? SeedingConstants.UserTypes.CustomerCode : SeedingConstants.UserTypes.StaffCode;
+        long userTypeId = await reader.UserTypes.Where(x => x.Code == targetUserType).Select(x => x.Id).SingleAsync();
         long originalTypeId = organisationScope ? organisationTypeId : platformId;
         long otherTypeId = organisationScope ? platformId : organisationTypeId;
 
@@ -400,6 +693,7 @@ public class SqlServerSeedApplicationDataTests
         reader.Add(role);
         reader.Users.AddRange(users);
         await reader.SaveChangesAsync();
+        ApplicationUser caller = await AddStaffCaller(reader);
 
         RoleScopeSaveGate gate = new();
         RoleScopeTransactionObserver contender = new();
@@ -407,6 +701,7 @@ public class SqlServerSeedApplicationDataTests
         {
             IConfiguration settings = new ConfigurationBuilder().Build();
             services.AddSharedServices(settings).AddApplicationCaching(settings);
+            services.AddSingleton<IHttpContextAccessor>(new AuthenticatedTestRequest(caller));
             services.AddScoped<NexoraDbContext>(_ => database.CreateContext(gate, contender));
         });
         await using AsyncServiceScope assignmentScope = app.Services.CreateAsyncScope();
@@ -500,8 +795,8 @@ public class SqlServerSeedApplicationDataTests
         }
 
         long storedTypeId = await reader.Roles.Where(x => x.Id == role.Id).Select(x => x.RoleTypeId).SingleAsync();
-        int platformAssignments = await reader.UserRoles.CountAsync(x => x.RoleId == role.Id);
-        int organisationMemberships = await reader.OrganisationMemberships.CountAsync(x => x.RoleId == role.Id);
+        int platformAssignments = await reader.UserRoles.CountAsync(x => x.RoleId == role.Id && x.OrganisationMembershipId == null);
+        int organisationMemberships = await reader.UserRoles.CountAsync(x => x.RoleId == role.Id && x.OrganisationMembershipId != null);
         Assert.True((storedTypeId == platformId || platformAssignments == 0) &&
             (storedTypeId == organisationTypeId || organisationMemberships == 0),
             $"Commit order: {commitOrder}. Assignment: {assignmentResult}. Role update: {updateResult}. " +
@@ -601,14 +896,16 @@ public class SqlServerSeedApplicationDataTests
         ApplicationUser second = new() { UserName = "owner-second", UserTypeId = customerTypeId };
         Organisation organisation = new() { Name = "Concurrent Owners" };
         reader.AddRange(
-            new OrganisationMembership { Organisation = organisation, User = first, RoleId = ownerId },
-            new OrganisationMembership { Organisation = organisation, User = second, RoleId = ownerId });
+            new ApplicationUserRole { User = first, RoleId = ownerId, OrganisationMembership = new OrganisationMembership { Organisation = organisation, User = first } },
+            new ApplicationUserRole { User = second, RoleId = ownerId, OrganisationMembership = new OrganisationMembership { Organisation = organisation, User = second } });
         await reader.SaveChangesAsync();
+        ApplicationUser caller = await AddStaffCaller(reader);
 
         await using WebApplication app = database.CreateApp(Environments.Production, services =>
         {
             IConfiguration settings = new ConfigurationBuilder().Build();
             services.AddSharedServices(settings).AddApplicationCaching(settings);
+            services.AddSingleton<IHttpContextAccessor>(new AuthenticatedTestRequest(caller));
             services.AddScoped<NexoraDbContext>(_ => database.CreateRetryingContext());
         });
         await using AsyncServiceScope firstScope = app.Services.CreateAsyncScope();
@@ -622,7 +919,7 @@ public class SqlServerSeedApplicationDataTests
 
         Assert.Single(results, x => x.Status == ResultStatus.Success);
         Assert.Single(results, x => x.Status == ResultStatus.Conflict);
-        Assert.Equal(1, await reader.OrganisationMemberships.CountAsync(x => x.OrganisationId == organisation.Id && x.RoleId == ownerId && x.Active));
+        Assert.Equal(1, await reader.UserRoles.CountAsync(x => x.OrganisationMembership!.OrganisationId == organisation.Id && x.RoleId == ownerId && x.Active));
     }
 
 
@@ -730,7 +1027,7 @@ public class SqlServerSeedApplicationDataTests
     }
 
     [SqlServerFact]
-    public async Task MigratedBlacklistEnforcesGlobalAndMenuScopedUniqueness()
+    public async Task MigratedBlacklistEnforcesUniquenessAcrossMenusWithinEachScope()
     {
         await using SeedDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
@@ -741,16 +1038,17 @@ public class SqlServerSeedApplicationDataTests
         string menuId = await context.Menus.Select(x => x.Id).FirstAsync();
 
         ApplicationUser user = new() { UserName = "blacklist-test", UserTypeId = userTypeId };
+        Organisation organisation = new() { Name = "Blacklist scope" };
         context.Users.Add(user);
         context.UserClaimBlacklist.AddRange(
             new UserClaimBlacklist { User = user, Claim = "REPORTS-READ" },
-            new UserClaimBlacklist { User = user, Claim = "REPORTS-READ", MenuId = menuId });
+            new UserClaimBlacklist { User = user, Organisation = organisation, Claim = "REPORTS-READ", MenuId = menuId });
         await context.SaveChangesAsync();
 
-        foreach (string? scope in new string?[] { null, menuId })
+        foreach ((string? organisationId, string? menu) in new (string?, string?)[] { (null, null), (null, menuId), (organisation.Id, null), (organisation.Id, menuId) })
         {
             await using NexoraDbContext duplicate = database.CreateContext();
-            duplicate.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, Claim = "reports-read", MenuId = scope });
+            duplicate.UserClaimBlacklist.Add(new UserClaimBlacklist { UserId = user.Id, OrganisationId = organisationId, Claim = "reports-read", MenuId = menu });
             DbUpdateException failure = await Assert.ThrowsAsync<DbUpdateException>(() => duplicate.SaveChangesAsync());
             SqlException collision = Assert.IsType<SqlException>(failure.InnerException);
             Assert.Contains(collision.Number, new[] { 2601, 2627 });
@@ -760,7 +1058,7 @@ public class SqlServerSeedApplicationDataTests
     }
 
     [SqlServerFact]
-    public async Task DevelopmentProvisionsConfiguredAccountsOnceAndKeepsPermissionsOnTheRole()
+    public async Task DevelopmentRequiresCustomerMembershipAndProvisionsAdminOnceWithRolePermissions()
     {
         await using SeedDatabase database = new();
         await using WebApplication development = database.CreateApp(Environments.Development);
@@ -769,39 +1067,45 @@ public class SqlServerSeedApplicationDataTests
 
         Assert.True(await development.InitialiseAsync(provisionAdmin: false));
         await using NexoraDbContext reader = database.CreateContext();
+        Assert.False(await reader.Users.AnyAsync());
+        await using AsyncServiceScope scope = development.Services.CreateAsyncScope();
+        AccountProvisioningValidationException customerError = await Assert.ThrowsAsync<AccountProvisioningValidationException>(() =>
+            development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
+        Assert.Contains(customerError.Errors, issue => issue.Code == "OrganisationMembershipRequired");
+        development.Configuration["Seed:CustomerUser:UserName"] = null;
+        development.Configuration["Seed:CustomerUser:Email"] = null;
+        development.Configuration["Seed:CustomerUser:Password"] = null;
+        await development.InitializeDevelopmentDatabaseAsync();
+
         ApplicationUser admin = await reader.Users.AsNoTracking().Include(user => user.Staff)
             .Include(user => user.UserType).SingleAsync(user => user.UserName == "initial-admin");
-        ApplicationUser customer = await reader.Users.AsNoTracking().Include(user => user.Customer)
-            .Include(user => user.UserType).SingleAsync(user => user.UserName == "initial-customer");
         Assert.NotNull(admin.Staff);
-        Assert.NotNull(customer.Customer);
         Assert.Equal(SeedingConstants.UserTypes.StaffCode, admin.UserType.Code);
-        Assert.Equal(SeedingConstants.UserTypes.CustomerCode, customer.UserType.Code);
+        Assert.False(await reader.Users.AnyAsync(x => x.UserName == "initial-customer"));
         Assert.NotNull(admin.PasswordHash);
         Assert.NotEqual(adminPassword, admin.PasswordHash);
         Assert.Equal(SeedingConstants.Roles.SuperAdminCode, await reader.UserRoles.Where(link => link.UserId == admin.Id)
             .Select(link => link.Role.Code).SingleAsync());
-        Assert.Equal(SeedingConstants.Roles.CustomerCode, await reader.UserRoles.Where(link => link.UserId == customer.Id)
-            .Select(link => link.Role.Code).SingleAsync());
         Assert.Empty(await reader.UserClaims.ToListAsync());
         string[] claims = await reader.RoleClaims.Where(claim => claim.Role!.Code == SeedingConstants.Roles.SuperAdminCode)
             .Select(claim => claim.ClaimValue!).ToArrayAsync();
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Order(), claims.Order());
-        Assert.Equal(claims.Length, await reader.MenuClaims.CountAsync());
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(), claims.Order());
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(),
+            (await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.ClaimValue).ToArrayAsync()).Order());
+        Assert.Equal(new[] { "get-organisation", "get-organisation-member", "get-organisation-members", "leave-organisation", "select-organisation", "toggle-organisation-member-status", "update-organisation" },
+            await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode).OrderBy(x => x.ClaimValue).Select(x => x.ClaimValue).ToArrayAsync());
         Assert.Equal(SeedApplicationData.Operations.Count, await reader.SeedHistory.CountAsync());
 
         development.Configuration["Seed:AdminUser:Password"] = $"Cc!7{Guid.NewGuid():N}";
         await development.InitializeDevelopmentDatabaseAsync();
-        Assert.Equal(2, await reader.Users.CountAsync());
+        Assert.Equal(1, await reader.Users.CountAsync());
         Assert.Equal(admin.PasswordHash, await reader.Users.Where(user => user.Id == admin.Id).Select(user => user.PasswordHash).SingleAsync());
 
-        development.Configuration["Seed:AdminUser:UserName"] = customer.UserName;
-        development.Configuration["Seed:AdminUser:Email"] = customer.Email;
-        await using AsyncServiceScope scope = development.Services.CreateAsyncScope();
+        development.Configuration["Seed:AdminUser:UserName"] = "another-admin";
+        development.Configuration["Seed:AdminUser:Email"] = "another-admin@example.invalid";
         await Assert.ThrowsAsync<AccountProvisioningValidationException>(() =>
             development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: true));
-        Assert.Equal(SeedingConstants.Roles.CustomerCode, await reader.UserRoles.Where(link => link.UserId == customer.Id)
-            .Select(link => link.Role.Code).SingleAsync());
+        Assert.Single(await reader.UserRoles.ToListAsync());
     }
 
     [SqlServerFact]
@@ -817,13 +1121,13 @@ public class SqlServerSeedApplicationDataTests
         Assert.False(await context.Database.CanConnectAsync());
         await context.Database.MigrateAsync();
         Assert.Equal(0, await production.ExecuteStartupAsync(StartupCommand.SeedReferenceData));
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Order(),
-            (await context.Permissions.Select(x => x.ClaimValue).ToListAsync()).Order());
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "update-organisation", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "select-organisation", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "leave-organisation", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(),
+            (await context.MenuClaims.Select(x => x.ClaimValue).Distinct().ToListAsync()).Order());
         Assert.Equal(SeedApplicationData.Operations.Count, await context.SeedHistory.CountAsync());
         await using AsyncServiceScope scope = production.Services.CreateAsyncScope();
         AccountProvisioningValidationException productionError = await Assert.ThrowsAsync<AccountProvisioningValidationException>(() =>
             production.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
-        Assert.Contains(productionError.Errors, issue => issue.Code == "PasswordTooShort");
+        Assert.Contains(productionError.Errors, issue => issue.Code == "OrganisationMembershipRequired");
         Assert.False(await context.Users.AnyAsync());
         Assert.False(await context.Staff.AnyAsync());
         Assert.False(await context.UserRoles.AnyAsync());
@@ -859,7 +1163,7 @@ public class SqlServerSeedApplicationDataTests
         });
         await using AsyncServiceScope scope = development.Services.CreateAsyncScope();
         string validPassword = $"Aa!9{Guid.NewGuid():N}";
-        ConfigureAccounts(development, validPassword, validPassword);
+        ConfigureAccounts(development, validPassword, null);
         (string Password, string[] Codes)[] samples =
         [
             ("Aa!aaaaa", ["PasswordRequiresDigit"]),
@@ -872,41 +1176,36 @@ public class SqlServerSeedApplicationDataTests
 
         foreach ((string password, string[] codes) in samples)
         {
-            development.Configuration["Seed:CustomerUser:Password"] = password;
+            development.Configuration["Seed:AdminUser:Password"] = password;
             AccountProvisioningValidationException failure = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
                 () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
             Assert.Equal(codes.Order(), failure.Errors.Select(issue => issue.Code).Order());
-            Assert.All(failure.Errors, issue => Assert.Equal("Seed:CustomerUser:Password", issue.Field));
+            Assert.All(failure.Errors, issue => Assert.Equal("Seed:AdminUser:Password", issue.Field));
         }
 
         development.Configuration["Seed:AdminUser:Password"] = "";
         development.Configuration["Seed:AdminUser:UserName"] = "";
-        development.Configuration["Seed:CustomerUser:Email"] = "invalid email";
+        development.Configuration["Seed:AdminUser:Email"] = "invalid email";
         AccountProvisioningValidationException fields = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
             () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
         Assert.Contains(fields.Errors, issue => issue.Field == "Seed:AdminUser:UserName" && issue.Code == "InvalidUserName");
         Assert.Contains(fields.Errors, issue => issue.Field == "Seed:AdminUser:Password" && issue.Code == "RequiredPassword");
-        Assert.Contains(fields.Errors, issue => issue.Field == "Seed:CustomerUser:Email" && issue.Code == "InvalidEmail");
+        Assert.Contains(fields.Errors, issue => issue.Field == "Seed:AdminUser:Email" && issue.Code == "InvalidEmail");
 
-        ConfigureAccounts(development, validPassword, validPassword);
-        development.Configuration["Seed:CustomerUser:UserName"] = "invalid customer";
+        ConfigureAccounts(development, validPassword, null);
+        development.Configuration["Seed:AdminUser:UserName"] = "invalid administrator";
         AccountProvisioningValidationException username = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
             () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
         Assert.Contains(username.Errors, issue => issue.Code == "InvalidUserName");
-        Assert.DoesNotContain(username.Errors, issue => issue.Description.Contains("invalid customer", StringComparison.Ordinal));
+        Assert.DoesNotContain(username.Errors, issue => issue.Description.Contains("invalid administrator", StringComparison.Ordinal));
 
-        development.Configuration["Seed:CustomerUser:UserName"] = "INITIAL-ADMIN";
-        AccountProvisioningValidationException duplicate = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
-            () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
-        Assert.Contains(duplicate.Errors, issue => issue.Code == "DuplicateUserName");
-
-        ConfigureAccounts(development, validPassword, "");
-        development.Configuration["Seed:CustomerUser:Email"] = "";
+        ConfigureAccounts(development, "", null);
+        development.Configuration["Seed:AdminUser:Email"] = "";
         await using NexoraDbContext reader = database.CreateContext();
         Assert.False(await reader.Database.CanConnectAsync());
         Assert.True(await development.InitialiseAsync(provisionAdmin: false));
-        Assert.Contains(log.Warnings, error => error.Field == "Seed:CustomerUser:Email" && error.Code == "InvalidEmail");
-        Assert.Contains(log.Warnings, error => error.Field == "Seed:CustomerUser:Password" && error.Code == "RequiredPassword");
+        Assert.Contains(log.Warnings, error => error.Field == "Seed:AdminUser:Email" && error.Code == "InvalidEmail");
+        Assert.Contains(log.Warnings, error => error.Field == "Seed:AdminUser:Password" && error.Code == "RequiredPassword");
 
         Assert.Equal(SeedApplicationData.Operations.Count, await reader.SeedHistory.CountAsync());
         Assert.False(await reader.Users.AnyAsync());
@@ -922,16 +1221,13 @@ public class SqlServerSeedApplicationDataTests
         await using WebApplication development = database.CreateApp(Environments.Development,
             services => services.AddScoped<IPasswordValidator<ApplicationUser>, RejectBootstrapPassword>());
         await using AsyncServiceScope scope = development.Services.CreateAsyncScope();
-        ConfigureAccounts(development, $"Aa!9{Guid.NewGuid():N}", $"Bb!8{Guid.NewGuid():N}");
+        ConfigureAccounts(development, $"Aa!9{Guid.NewGuid():N}", null);
 
         AccountProvisioningValidationException failure = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
             () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
-        Assert.Equal(2, failure.Errors.Count);
-        Assert.All(failure.Errors, issue =>
-        {
-            Assert.EndsWith(":Password", issue.Field);
-            Assert.Equal("UnrecognisedIdentityError", issue.Code);
-        });
+        (string field, string code, _) = Assert.Single(failure.Errors);
+        Assert.Equal("Seed:AdminUser:Password", field);
+        Assert.Equal("UnrecognisedIdentityError", code);
         await using NexoraDbContext reader = database.CreateContext();
         Assert.False(await reader.Database.CanConnectAsync());
     }
@@ -965,79 +1261,60 @@ public class SqlServerSeedApplicationDataTests
 
 
     [SqlServerFact]
-    public async Task RoleAssignmentIdentityFailureIsSanitisedAndRollsBackTheCreatedUser()
+    public async Task IdentityRejectionIsSanitisedAndAssignmentPersistenceFailureRollsBackTheAccount()
     {
         await using SeedDatabase database = new();
         string marker = Guid.NewGuid().ToString("N");
         await using WebApplication development = database.CreateApp(Environments.Development,
-            services => services.AddScoped<IUserValidator<ApplicationUser>>(_ => new RejectIdentityUpdate(marker)));
+            services => services.AddScoped<IUserValidator<ApplicationUser>>(_ => new RejectIdentityCreation(marker)));
         await development.InitializeDevelopmentDatabaseAsync();
         await using AsyncServiceScope scope = development.Services.CreateAsyncScope();
-        ConfigureAccounts(development, $"Aa!9{Guid.NewGuid():N}", $"Bb!8{Guid.NewGuid():N}");
+        ConfigureAccounts(development, $"Aa!9{Guid.NewGuid():N}", null);
 
         AccountProvisioningValidationException error = await Assert.ThrowsAsync<AccountProvisioningValidationException>(
             () => development.ProvisionAccountsAsync(scope.ServiceProvider, administratorOnly: false));
-        Assert.Contains(error.Errors, issue => issue.Field == "Seed:AdminUser:Role" && issue.Code == "ConcurrencyFailure");
+        Assert.Contains(error.Errors, issue => issue.Field == "Seed:AdminUser:UserName" && issue.Code == "ConcurrencyFailure");
         Assert.Contains(error.Errors, issue => issue.Code == "UnrecognisedIdentityError");
         Assert.DoesNotContain(error.Errors, issue => issue.Code.Contains(marker) || issue.Description.Contains(marker));
         Assert.True(await development.InitialiseAsync(provisionAdmin: false));
 
-        await using WebApplication unexpected = database.CreateApp(Environments.Development,
-            services => services.AddScoped<IUserValidator<ApplicationUser>>(_ => new RejectIdentityUpdate(marker, throwOnUpdate: true)));
-        ConfigureAccounts(unexpected, $"Aa!9{Guid.NewGuid():N}", $"Bb!8{Guid.NewGuid():N}");
-        InvalidOperationException propagated = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => unexpected.InitialiseAsync(provisionAdmin: false));
-        Assert.Equal("Injected unexpected Identity failure.", propagated.Message);
-
         await using NexoraDbContext reader = database.CreateContext();
+        await reader.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE [AspNetUserRoles] ADD CONSTRAINT [CK_RejectInitialPlatformAssignment]
+            CHECK ([OrganisationMembershipId] IS NOT NULL);
+            """);
+        await using WebApplication unexpected = database.CreateApp(Environments.Development);
+        ConfigureAccounts(unexpected, $"Aa!9{Guid.NewGuid():N}", null);
+        DbUpdateException propagated = await Assert.ThrowsAsync<DbUpdateException>(
+            () => unexpected.InitialiseAsync(provisionAdmin: false));
+        SqlException sqlFailure = Assert.IsType<SqlException>(propagated.InnerException);
+        Assert.Equal(547, sqlFailure.Number);
+
         Assert.False(await reader.Users.AnyAsync());
         Assert.False(await reader.Staff.AnyAsync());
         Assert.False(await reader.UserRoles.AnyAsync());
         Assert.False(await reader.AuditTrails.AnyAsync(audit => audit.EntityType == nameof(ApplicationUser)));
     }
 
-    private sealed class RejectIdentityUpdate : IUserValidator<ApplicationUser>
+    private sealed class RejectIdentityCreation(string marker) : IUserValidator<ApplicationUser>
     {
-        private readonly string _marker;
-        private readonly bool _throwOnUpdate;
-        private int _calls;
-
-        internal RejectIdentityUpdate(string marker, bool throwOnUpdate = false)
-        {
-            _marker = marker;
-            _throwOnUpdate = throwOnUpdate;
-        }
-
-        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user)
-        {
-            if (user.PasswordHash is null || ++_calls == 1)
-            {
-                return Task.FromResult(IdentityResult.Success);
-            }
-
-            if (_throwOnUpdate)
-            {
-                throw new InvalidOperationException("Injected unexpected Identity failure.");
-            }
-
-            return Task.FromResult(IdentityResult.Failed(
-                new IdentityError { Code = nameof(IdentityErrorDescriber.ConcurrencyFailure), Description = _marker },
-                new IdentityError { Code = _marker, Description = _marker }));
-        }
+        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user) =>
+            Task.FromResult(IdentityResult.Failed(
+                new IdentityError { Code = nameof(IdentityErrorDescriber.ConcurrencyFailure), Description = marker },
+                new IdentityError { Code = marker, Description = marker }));
     }
 
 
-    private static void ConfigureAccounts(WebApplication app, string adminPassword, string customerPassword)
+    private static void ConfigureAccounts(WebApplication app, string adminPassword, string? customerPassword)
     {
         app.Configuration["Seed:AdminUser:UserName"] = "initial-admin";
         app.Configuration["Seed:AdminUser:Email"] = "initial-admin@example.invalid";
         app.Configuration["Seed:AdminUser:Password"] = adminPassword;
         app.Configuration["Seed:AdminUser:Role"] = SeedingConstants.Roles.SuperAdminCode;
         app.Configuration["Seed:AdminUser:UserType"] = SeedingConstants.UserTypes.StaffCode;
-        app.Configuration["Seed:CustomerUser:UserName"] = "initial-customer";
-        app.Configuration["Seed:CustomerUser:Email"] = "initial-customer@example.invalid";
+        app.Configuration["Seed:CustomerUser:UserName"] = customerPassword is null ? null : "initial-customer";
+        app.Configuration["Seed:CustomerUser:Email"] = customerPassword is null ? null : "initial-customer@example.invalid";
         app.Configuration["Seed:CustomerUser:Password"] = customerPassword;
-        app.Configuration["Seed:CustomerUser:Role"] = SeedingConstants.Roles.CustomerCode;
         app.Configuration["Seed:CustomerUser:UserType"] = SeedingConstants.UserTypes.CustomerCode;
     }
 
@@ -1160,17 +1437,17 @@ public class SqlServerSeedApplicationDataTests
         await context.QrCodeTypes.ExecuteDeleteAsync();
         await context.AuditOutcomes.ExecuteDeleteAsync();
 
-        (string Code, int Version) rolesV1 = SeedingConstants.Operations.RoleV1;
+        (string Code, int Version) rolesV2 = SeedingConstants.Operations.RoleV2;
         SeedOperation[] operations =
         [
             ..SeedApplicationData.Operations,
-            new SeedOperation((rolesV1.Code, 2), SeedRoleData.SeedRoles, rolesV1)
+            new SeedOperation((rolesV2.Code, 3), SeedRoleData.SeedRoles, rolesV2)
         ];
         await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, operations, CancellationToken.None);
 
         Assert.Equal(1, observer.RoleTypeReads);
         Assert.Equal(1, observer.RoleReads);
-        Assert.Equal(Seed.Foundation.Roles.Count + 1, await context.Roles.CountAsync());
+        Assert.Equal(Seed.Foundation.Roles.Count, await context.Roles.CountAsync());
         long platformId = await context.RoleTypes.Where(type => type.Code == SeedingConstants.RoleTypes.PlatformCode)
             .Select(type => type.Id).SingleAsync();
         Assert.True(platformId > 2);
@@ -1221,14 +1498,14 @@ public class SqlServerSeedApplicationDataTests
             batch.Context.ChangeTracker.Clear();
             Assert.True((await batch.ReadRoleTypes(token))[roleTypeCode].Id > 0);
         }, SeedingConstants.Operations.RoleTypeV1);
-        SeedOperation addRole = new((SeedingConstants.Operations.RoleV1.Code, 2), async (batch, _, token) =>
+        SeedOperation addRole = new((SeedingConstants.Operations.RoleV1.Code, 3), async (batch, _, token) =>
         {
             await SeedRoleData.SeedRoles(batch, definitions, token);
             await batch.SaveChangesAsync(token);
             batch.Context.ChangeTracker.Clear();
             await SeedRoleData.SeedRoles(batch, definitions, token);
             Assert.False(batch.Context.ChangeTracker.HasChanges());
-        }, typeVersion, SeedingConstants.Operations.RoleV1);
+        }, typeVersion, SeedingConstants.Operations.RoleV2);
 
         await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, [..SeedApplicationData.Operations, addType, addRole], CancellationToken.None);
 

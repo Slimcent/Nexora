@@ -17,7 +17,6 @@ public class OrganisationInvitation : ITracker
     public string? UpdatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
-
     public Organisation Organisation { get; set; } = null!;
     public ApplicationRole? Role { get; set; }
 }

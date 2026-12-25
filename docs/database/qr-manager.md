@@ -97,6 +97,7 @@ sequenceDiagram
 | Component | Status |
 | --- | --- |
 | Entity definitions and Fluent API mappings | Implemented |
+| SQL Server schema and model verification | Implemented |
 | Execution flow | Design specified |
 | QR generation, transactional quota operations and redirects | Not implemented |
 

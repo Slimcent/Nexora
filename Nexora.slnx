@@ -57,6 +57,7 @@
   </Folder>
   <Folder Name="/src/" />
   <Folder Name="/src/Shared/Infrastructure/">
+    <Project Path="src/Shared/Infrastructure/Nexora.BackgroundTasks/Nexora.BackgroundTasks.csproj" />
     <Project Path="src/Shared/Infrastructure/Nexora.Caching/Nexora.Caching.csproj" />
   </Folder>
   <Folder Name="/src/QRManager/">

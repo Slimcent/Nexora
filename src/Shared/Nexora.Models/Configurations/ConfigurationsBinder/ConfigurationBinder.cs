@@ -13,6 +13,10 @@ namespace Nexora.Models.Configurations.ConfigurationsBinder
             configuration.GetSection("JwtSettings").Bind(jwt);
             services.AddSingleton(jwt.Validate());
 
+            EmailSettings email = new();
+            configuration.GetSection("EmailSettings").Bind(email);
+            services.AddSingleton(email.Validate());
+
             return services;
         }
     }

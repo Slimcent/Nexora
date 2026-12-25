@@ -15,7 +15,7 @@ public class SeedHistoryConfiguration : IEntityTypeConfiguration<SeedHistory>
             table.HasCheckConstraint("CK_SeedHistory_Code", "LEN(LTRIM(RTRIM([Code]))) > 0");
         });
         builder.HasKey(entry => entry.Id);
-        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(SeedingConstants.MaxCodeLength).IsUnicode(false)
+        builder.Property(entry => entry.Code).IsRequired().HasMaxLength(AppConstants.MaxCodeLength).IsUnicode(false)
             .UseCollation("Latin1_General_100_CI_AS");
         builder.Property(entry => entry.CompletedAt).HasColumnType("datetime2")
             .HasConversion(value => value, value => DateTime.SpecifyKind(value, DateTimeKind.Utc));

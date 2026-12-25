@@ -12,7 +12,7 @@ The [database guide](../../database/README.md) records configured fields, keys a
 
 **Design specified** — scope validation, hierarchy cycle prevention and transactional protection of the final active owner.
 
-**Not implemented** — `NexoraDbContext`, migrations, authorisation and menu retrieval.
+**Milestone scope** � This entry records the initial implementation. The [module architecture](../architecture.md#implementation-status) records the current status.
 
 Current status is recorded in [Organisations and permissions](../../database/organisations.md), [Menus](../../database/menus.md) and [SQL Server migrations](../../shared/data/migrations.md).
 

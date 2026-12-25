@@ -86,7 +86,7 @@ The first invalid argument prevents action execution and produces HTTP 400 with 
 }
 ```
 
-DTO setters trim menu names, menu search terms and submitted claim values. Duplicate values remain available for validation. FluentValidation does not trim properties or perform database business checks. Direct service calls bypass MVC validation. The existing `UpdateUserClaimsRequestValidator` targets a different DTO from the PUT and PATCH user-claim actions, so those actions depend on MVC binding and service checks for their current request types.
+DTO setters trim menu names, menu search terms and submitted claim values. Duplicate values remain available for validation. FluentValidation does not trim properties or perform database business checks. The MVC filter validates the DTOs bound by the PUT and PATCH user-claim actions. Direct service calls bypass MVC, so their callers must supply valid DTOs. Services retain defensive identifier checks and database business rules.
 
 ### Claim requests and retrieval
 

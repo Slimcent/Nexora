@@ -50,7 +50,7 @@ Access rights remain scoped to memberships rather than global user roles.
 
 Platform administration is treated separately from organisation-level permissions.
 
-`ApplicationRoleClaim` stores permissions on platform and organisation roles. `ApplicationUserClaim` stores direct platform claims. An `OrganisationUserPermission` grant applies through one organisation membership. The permission catalogue classifies operations through `RoleType`. Assignment operations validate scope. The authorisation handler evaluates active grants in the requested tenant.
+Platform grants use `ApplicationRoleClaim` and `ApplicationUserClaim`. `OrganisationRoleClaim` applies to a role in one organisation. An `OrganisationUserClaim` grant applies through one membership. The permission catalogue classifies operations through `RoleType`. Assignment operations validate scope. The authorisation handler evaluates active grants in the requested tenant.
 
 ## SUB-005: Subscription Ownership
 
@@ -68,13 +68,13 @@ The subscription mapping permits at most one current record per organisation and
 
 **Decision**
 
-Plans define capabilities through feature entitlements.
+Each plan defines QR limits and the advanced analytics flag through one optional `PlanEntitlement`.
 
 **Rationale**
 
 Feature availability and limits remain independent of plan names and consuming modules.
 
-QRManager resolves entitlements through SubscriptionManagement contracts.
+The planned QRManager runtime will resolve entitlements through SubscriptionManagement contracts.
 
 ## SUB-007: Permission and Entitlement Separation
 
@@ -129,4 +129,5 @@ Platform and organisation menus have explicit scopes. Menu claims reference the 
 | Organisation, membership, permission, menu and subscription mappings | Implemented |
 | Assignment scope, tenant authorisation and transaction-level owner protection | Design specified |
 | Shared `NexoraDbContext` and SQL Server registration | Implemented |
-| Migrations and assignment, authorisation and billing services | Not implemented |
+| SQL Server migrations, assignments and scoped authorisation | Implemented |
+| Subscription transition and billing services | Planned |

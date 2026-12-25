@@ -1,3 +1,4 @@
+using Nexora.Models.Entities.SubscriptionManagement;
 using Nexora.Models.Interfaces;
 
 namespace Nexora.Models.Entities.Identity;

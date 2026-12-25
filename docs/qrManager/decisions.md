@@ -124,4 +124,5 @@ Caching is a later optimisation informed by redirect workload.
 | --- | --- |
 | QR records, type lookup, usage counters and scan mappings | Implemented |
 | Generation, redirects, transactional quota enforcement and reporting | Design specified |
-| Runtime operations, database migrations and automated business tests | Not implemented |
+| SQL Server migrations and model verification | Implemented |
+| Runtime operations and automated business tests | Planned |

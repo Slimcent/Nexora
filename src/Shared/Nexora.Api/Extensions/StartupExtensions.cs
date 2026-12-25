@@ -1,3 +1,4 @@
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Nexora.Data.Context;
 using Nexora.Data.SeedData;
@@ -53,6 +54,11 @@ internal static class StartupExtensions
         if (command == StartupCommand.Serve)
         {
             app.ConfigurePipeline();
+            if (app.Environment.IsDevelopment())
+            {
+                app.UseHangfireDashboard("/hangfire");
+            }
+
             app.MapControllers();
             await app.RunAsync();
         }

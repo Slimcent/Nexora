@@ -6,103 +6,26 @@ The application is designed for businesses that use QR codes for digital menus, 
 
 The project is currently under development.
 
-## Features
+## Implementation status
 
-Nexora is being developed around two main areas.
+The shared API implements Identity-backed Staff account creation, Organisation account and Owner membership creation, menu administration, scoped role and claim management, and queued account emails. Registration also creates the Organisation’s current FREE subscription and zeroed QR usage counters. Billing and subscription lifecycle operations remain planned.
 
-### QR Code Management
-
-- Generate static and dynamic QR codes.
-- Download QR codes for use on websites or printed materials.
-- Update websites linked to dynamic QR codes without generating new ones.
-- Regenerate static QR codes when a website needs to be corrected.
-- Enable or disable dynamic QR codes.
-- Track scans and view analytics for dynamic QR codes.
-- Organise and manage QR codes within an organisation.
-
-### Subscription Management
-
-- User registration and authentication.
-- Organisation and team member management.
-- Role-based access control.
-- Subscription plans with different features and usage limits.
-- QR code usage tracking and quota enforcement.
-- Subscription upgrades, downgrades and cancellations.
-- Billing and payment integration.
-
-These features will be introduced gradually as development progresses.
+QRManager currently provides the QR, scan and usage-counter schema. Static and dynamic QR generation, website redirects, quota enforcement and analytics are planned runtime capabilities.
 
 ## Architecture
 
-Nexora uses a modular monolith architecture, with separate modules for QR code management and subscription management.
+Nexora is a .NET 10 modular monolith with one ASP.NET Core API and SQL Server database. `Nexora.Models` defines shared entities, mappings and contracts. `Nexora.Data` implements EF Core persistence, repositories, auditing and Unit of Work. `Shared.Application` contains cross-module services and their interfaces. The QRManager and SubscriptionManagement projects retain separate application and interface boundaries. The infrastructure projects provide HybridCache and Hangfire.
 
-Both modules share a single ASP.NET Core API and database infrastructure, while keeping their business logic separate.
-
-The solution is organised into three main areas:
-
-- **SubscriptionManagement** handles organisations, memberships, permissions, subscription plans, billing and feature access.
-- **QRManager** handles QR code generation, website updates, redirects and scan analytics.
-- **Shared** contains the API host, database infrastructure and shared models project.
-
-### Project Structure
-
-```
-Nexora/
-├── src/
-│   ├── SubscriptionManagement/
-│   │   ├── SubscriptionManagement.Application/
-│   │   └── SubscriptionManagement.Interface/
-│   │
-│   ├── QRManager/
-│   │   ├── QRManager.Application/
-│   │   └── QRManager.Interface/
-│   │
-│   └── Shared/
-│       ├── Nexora.Api/
-│       ├── Nexora.Data/
-│       └── Nexora.Models/
-│
-├── tests/
-│   ├── SubscriptionManagement/
-│   │   ├── SubscriptionManagement.UnitTests/
-│   │   └── SubscriptionManagement.IntegrationTests/
-│   │
-│   ├── QRManager/
-│   │   ├── QRManager.UnitTests/
-│   │   └── QRManager.IntegrationTests/
-│   │
-│   └── Shared/
-│       └── Nexora.IntegrationTests/
-│
-├── docs/
-│   ├── subscriptionManagement/
-│   ├── qrManager/
-│   └── shared/
-│
-└── Nexora.slnx
-```
-
-## Tech Stack
-
-The project uses or is planned to use the following technologies:
-
-- **Backend:** C#, .NET 10, ASP.NET Core
-- **Database:** SQL Server, Entity Framework Core
-- **Architecture:** Modular Monolith, Repository Pattern, Unit of Work, Dependency Injection
-- **Testing:** xUnit, Testcontainers
-- **Containerisation:** Docker
-- **CI/CD:** GitHub Actions
-- **Observability:** OpenTelemetry
-
-Additional technologies will be introduced as needed.
+See the [documentation index](docs/README.md), [system architecture](docs/shared/architecture.md) and [database guide](docs/database/README.md).
 
 ## Development
 
-Nexora is being built incrementally, starting with the core application structure and QR code functionality.
+Use the API's Development `.env` pattern and the sample at `src/Shared/Nexora.Api/.env.example`. SQL Server LocalDB can host the development database and isolated integration test databases. Use `NEXORA_SQLSERVER_TEST_CONNECTION` for the SQL Server test connection. Follow the [migration and data setup guide](docs/shared/data/migrations.md) before upgrading an existing database.
 
-The development process focuses on keeping the code maintainable, separating responsibilities, writing automated tests and documenting important design decisions.
-
-The project will gradually expand to include organisation management, subscription plans, usage limits, scan analytics and payment integration.
+```powershell
+dotnet build Nexora.slnx -c Release
+dotnet test Nexora.slnx -c Release --no-build
+```
 
 ## License
 

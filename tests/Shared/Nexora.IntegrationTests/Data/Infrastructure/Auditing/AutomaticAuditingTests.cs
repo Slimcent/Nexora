@@ -29,7 +29,7 @@ public class AutomaticAuditingTests
     public void TrackingAndAuditingAreIndependentAndAuditModelsAreExcluded()
     {
         Assert.True(typeof(IAuditable).IsAssignableFrom(typeof(ApplicationUserRole)));
-        Assert.True(typeof(IAuditable).IsAssignableFrom(typeof(OrganisationUserClaim)));
+        Assert.True(typeof(IAuditable).IsAssignableFrom(typeof(ApplicationUserClaim)));
         Assert.True(typeof(IAuditable).IsAssignableFrom(typeof(RefreshToken)));
         Assert.False(typeof(ITracker).IsAssignableFrom(typeof(RefreshToken)));
         Assert.True(typeof(ITracker).IsAssignableFrom(typeof(OrganisationQrUsage)));

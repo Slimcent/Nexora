@@ -42,37 +42,39 @@ public class CustomAuthorizationHandlerTests
     [InlineData("inactive role type", false)]
     [InlineData("inactive role claim", false)]
     [InlineData("different role claim", false)]
-    [InlineData("wrong role claim type", false)]
-    [InlineData("wrong direct claim type", false)]
+    [InlineData("wrong role claim type", true)]
+    [InlineData("wrong direct claim type", true)]
     [InlineData("inactive direct claim", false)]
     [InlineData("different direct claim", false)]
     [InlineData("organisation catalogue permission", true)]
-    [InlineData("other role has grant", true)]
+    [InlineData("organisation assignment alongside platform grant", true)]
+    [InlineData("customer unscoped claim", false)]
     [InlineData("organisation assignment is not platform", false)]
     public async Task PlatformChecksEndpointUserAndEitherGrant(string scenario, bool allowed)
     {
         await using AuthorizationDatabase database = new();
-        ApplicationUser user = await database.AddUser();
+        ApplicationUser user = await database.AddUser(scenario == "customer unscoped claim" ? SeedingConstants.UserTypes.CustomerCode : SeedingConstants.UserTypes.StaffCode);
         string roleCode = scenario == "organisation assignment is not platform" ? SeedingConstants.Roles.OwnerCode : SeedingConstants.Roles.SupportCode;
         ApplicationRole role = await database.Context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Code == roleCode);
-        if (scenario is not ("direct" or "inactive direct claim" or "different direct claim" or "wrong direct claim type" or "no grants"))
+        if (scenario is not ("direct" or "inactive direct claim" or "different direct claim" or "wrong direct claim type" or "no grants" or "customer unscoped claim"))
         {
             database.Context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = role.Id, Active = scenario != "inactive assignment" });
             database.Context.RoleClaims.Add(new ApplicationRoleClaim { RoleId = role.Id, ClaimType = scenario == "wrong role claim type" ? "profile" : SeedingConstants.Administration.ClaimType, ClaimValue = scenario == "different role claim" ? "other" : " REPORTS-READ ", Active = scenario != "inactive role claim" });
         }
-        if (scenario is "direct" or "both" or "inactive direct claim" or "different direct claim" or "wrong direct claim type")
+        if (scenario is "direct" or "both" or "inactive direct claim" or "different direct claim" or "wrong direct claim type" or "customer unscoped claim")
         {
             database.Context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, ClaimType = scenario == "wrong direct claim type" ? "profile" : SeedingConstants.Administration.ClaimType, ClaimValue = scenario == "different direct claim" ? "other" : " REPORTS-READ ", Active = scenario != "inactive direct claim" });
         }
-        if (scenario == "other role has grant")
+        if (scenario == "organisation assignment alongside platform grant")
         {
-            ApplicationRole other = await database.Context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.CustomerCode);
-            database.Context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, RoleId = other.Id });
+            ApplicationRole other = await database.Context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
+            OrganisationMembership membership = new() { UserId = user.Id, Organisation = new Organisation { Name = "Other scope" } };
+            database.Context.UserRoles.Add(new ApplicationUserRole { UserId = user.Id, Role = other, OrganisationMembership = membership });
         }
         if (scenario == "organisation catalogue permission")
         {
             long organisationTypeId = await database.Context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.OrganisationCode).Select(x => x.Id).SingleAsync();
-            database.Context.Permissions.Add(new Permission { Name = "Read reports", ClaimValue = EndpointCode, RoleTypeId = organisationTypeId });
+            database.Context.Add(new MenuClaim { Menu = new Menu { Name = "Reports" }, ClaimValue = EndpointCode, RoleTypeId = organisationTypeId });
         }
         user.Active = scenario != "inactive user";
         role.Active = scenario != "inactive role";
@@ -95,8 +97,8 @@ public class CustomAuthorizationHandlerTests
     [InlineData("inactive role type", false)]
     [InlineData("inactive role grant", false)]
     [InlineData("inactive direct grant", false)]
-    [InlineData("inactive permission", false)]
-    [InlineData("wrong permission type", false)]
+    [InlineData("inactive assignment", false)]
+    [InlineData("wrong claim type", true)]
     [InlineData("different endpoint", false)]
     [InlineData("wrong role", false)]
     [InlineData("missing organisation claim", false)]
@@ -104,26 +106,23 @@ public class CustomAuthorizationHandlerTests
     public async Task OrganisationChecksActiveMembershipAndScopedGrants(string scenario, bool allowed)
     {
         await using AuthorizationDatabase database = new();
-        ApplicationUser user = await database.AddUser();
+        ApplicationUser user = await database.AddUser(SeedingConstants.UserTypes.CustomerCode);
         ApplicationRole role = await database.Context.Roles.Include(x => x.RoleType).SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         Organisation organisation = new() { Name = "Organisation", Active = scenario != "inactive organisation" };
-        OrganisationMembership membership = new() { UserId = user.Id, Organisation = organisation, Role = role, Active = scenario != "inactive membership" };
-        long permissionType = scenario == "wrong permission type"
-            ? await database.Context.RoleTypes.Where(x => x.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.Id).SingleAsync()
-            : role.RoleTypeId;
-        Permission permission = new() { Name = "Read reports", ClaimValue = scenario == "different endpoint" ? "other" : EndpointCode, RoleTypeId = permissionType, Active = scenario != "inactive permission" };
-        database.Context.AddRange(membership, permission);
+        OrganisationMembership membership = new() { UserId = user.Id, Organisation = organisation, IsCurrent = true, Active = scenario != "inactive membership" };
+        database.Context.Add(new ApplicationUserRole { UserId = user.Id, RoleId = role.Id, OrganisationMembership = membership, Active = scenario != "inactive assignment" });
+        string claimValue = scenario == "different endpoint" ? "other" : EndpointCode;
 
         if (scenario is not ("direct" or "inactive direct grant" or "neither"))
         {
             string grantRoleId = scenario == "wrong role"
                 ? await database.Context.Roles.Where(x => x.Code == SeedingConstants.Roles.MemberCode).Select(x => x.Id).SingleAsync()
                 : role.Id;
-            database.Context.OrganisationRoleClaims.Add(new OrganisationRoleClaim { Organisation = organisation, RoleId = grantRoleId, Permission = permission, Active = scenario != "inactive role grant" });
+            database.Context.RoleClaims.Add(new ApplicationRoleClaim { RoleId = grantRoleId, ClaimType = scenario == "wrong claim type" ? "profile" : SeedingConstants.Administration.ClaimType, ClaimValue = claimValue, Active = scenario != "inactive role grant" });
         }
         if (scenario is "direct" or "inactive direct grant" or "both")
         {
-            database.Context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembership = membership, Permission = permission, Active = scenario != "inactive direct grant" });
+            database.Context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = membership, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = claimValue, Active = scenario != "inactive direct grant" });
         }
         role.Active = scenario != "inactive role";
         role.RoleType.Active = scenario != "inactive role type";
@@ -142,7 +141,7 @@ public class CustomAuthorizationHandlerTests
     [InlineData(null, true, "both", false)]
     [InlineData(null, true, "role", false)]
     [InlineData(null, true, "direct", false)]
-    [InlineData(null, false, "both", true)]
+    [InlineData(null, false, "both", false)]
     [InlineData(null, true, "different endpoint", true)]
     [InlineData(null, true, "different user", true)]
     [InlineData(null, false, "no grants", false)]
@@ -183,18 +182,18 @@ public class CustomAuthorizationHandlerTests
     public async Task OrganisationMembershipsDoNotShareGrantsOrExclusions(string blacklistScope)
     {
         await using AuthorizationDatabase database = new();
-        ApplicationUser user = await database.AddUser();
+        ApplicationUser user = await database.AddUser(SeedingConstants.UserTypes.CustomerCode);
         ApplicationRole owner = await database.Context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.OwnerCode);
         ApplicationRole member = await database.Context.Roles.SingleAsync(x => x.Code == SeedingConstants.Roles.MemberCode);
         Organisation first = new() { Name = "First" };
         Organisation second = new() { Name = "Second" };
-        OrganisationMembership firstMembership = new() { UserId = user.Id, Organisation = first, Role = owner };
-        OrganisationMembership secondMembership = new() { UserId = user.Id, Organisation = second, Role = member };
-        Permission firstPermission = new() { Name = "Read reports", ClaimValue = EndpointCode, RoleTypeId = owner.RoleTypeId };
-        Permission secondPermission = new() { Name = "Export reports", ClaimValue = "reports-export", RoleTypeId = owner.RoleTypeId };
-        database.Context.AddRange(firstMembership, secondMembership,
-            new OrganisationRoleClaim { Organisation = first, Role = owner, Permission = firstPermission },
-            new OrganisationUserClaim { OrganisationMembership = secondMembership, Permission = secondPermission });
+        OrganisationMembership firstMembership = new() { UserId = user.Id, Organisation = first, IsCurrent = true };
+        OrganisationMembership secondMembership = new() { UserId = user.Id, Organisation = second };
+        database.Context.AddRange(
+            new ApplicationUserRole { UserId = user.Id, OrganisationMembership = firstMembership, Role = owner },
+            new ApplicationUserRole { UserId = user.Id, OrganisationMembership = secondMembership, Role = member },
+            new ApplicationRoleClaim { Role = owner, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = EndpointCode, Active = true },
+            new ApplicationUserClaim { UserId = user.Id, OrganisationMembership = secondMembership, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = "reports-export" });
         if (blacklistScope != "none")
         {
             database.Context.Add(new UserClaimBlacklist
@@ -206,12 +205,18 @@ public class CustomAuthorizationHandlerTests
         await database.Context.SaveChangesAsync();
         Assert.False(await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [second.Id]));
         Assert.False(await database.Authorize(user.Id, "reports-export", AuthorizationScope.Organisation, organisationIds: [first.Id]));
+        Assert.Equal(blacklistScope == "none", await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [first.Id]));
+        firstMembership.IsCurrent = false;
+        await database.Context.SaveChangesAsync();
+        secondMembership.IsCurrent = true;
+        await database.Context.SaveChangesAsync();
+        Assert.False(await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [second.Id]));
         Assert.True(await database.Authorize(user.Id, "reports-export", AuthorizationScope.Organisation, organisationIds: [second.Id]));
         Assert.False(await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [Guid.NewGuid().ToString()]));
-        database.Context.OrganisationUserClaims.Add(new OrganisationUserClaim { OrganisationMembershipId = secondMembership.Id, PermissionId = firstPermission.Id });
+        database.Context.UserClaims.Add(new ApplicationUserClaim { UserId = user.Id, OrganisationMembershipId = secondMembership.Id, ClaimType = SeedingConstants.Administration.ClaimType, ClaimValue = EndpointCode });
         await database.Context.SaveChangesAsync();
         Assert.Equal(blacklistScope != "global", await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [second.Id]));
-        Assert.Equal(blacklistScope == "none", await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [first.Id]));
+        Assert.False(await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Organisation, organisationIds: [first.Id]));
     }
 
     [Fact]
@@ -225,27 +230,13 @@ public class CustomAuthorizationHandlerTests
         Assert.True(await database.Authorize(user.Id, EndpointCode, AuthorizationScope.Platform, sensitiveValues: sensitiveValues));
         Assert.False(await database.Authorize(user.Id, "other", AuthorizationScope.Platform, sensitiveValues: sensitiveValues));
         Assert.Collection(database.Logger.Events,
-            entry => AssertEvaluation(entry, user.Id, EndpointCode, true),
             entry => AssertOutcome(entry, LogLevel.Information, user.Id, EndpointCode),
-            entry => AssertEvaluation(entry, user.Id, "other", false),
             entry => AssertOutcome(entry, LogLevel.Warning, user.Id, "other"));
         foreach (string value in sensitiveValues)
         {
             Assert.DoesNotContain(database.Logger.Events.SelectMany(entry => entry.Fields),
                 field => field.Value?.ToString()?.Contains(value, StringComparison.Ordinal) == true);
         }
-    }
-
-    private static void AssertEvaluation((LogLevel Level, IReadOnlyList<KeyValuePair<string, object?>> Fields) entry, string id, string endpoint, bool allowed)
-    {
-        Assert.Equal(LogLevel.Information, entry.Level);
-        Assert.Equal(new[]
-        {
-            "UserId", "Endpoint", "HttpMethod", "Scope", "SelectedOrganisationId", "TargetOrganisationId",
-            "PlatformRoleGrant", "PlatformUserGrant", "OrganisationRoleGrant", "OrganisationUserGrant", "Blacklisted", "Allowed", "{OriginalFormat}"
-        }, entry.Fields.Select(field => field.Key));
-        object?[] expected = [id, endpoint, HttpMethods.Post, AuthorizationScope.Platform, null, null, false, allowed, false, false, false, allowed];
-        Assert.Equal(expected, entry.Fields.Take(expected.Length).Select(field => field.Value).ToArray());
     }
 
     private static void AssertOutcome((LogLevel Level, IReadOnlyList<KeyValuePair<string, object?>> Fields) entry, LogLevel level, string id, string permission)
@@ -275,9 +266,9 @@ public class CustomAuthorizationHandlerTests
         public NexoraDbContext Context { get; }
         public RecordingLogger<CustomAuthorizationHandler> Logger { get; } = new();
 
-        public async Task<ApplicationUser> AddUser()
+        public async Task<ApplicationUser> AddUser(string userTypeCode = SeedingConstants.UserTypes.StaffCode)
         {
-            long userTypeId = await Context.UserTypes.Where(x => x.Code == SeedingConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+            long userTypeId = await Context.UserTypes.Where(x => x.Code == userTypeCode).Select(x => x.Id).SingleAsync();
             ApplicationUser user = new() { UserName = "reader", UserTypeId = userTypeId };
             Context.Users.Add(user);
             return user;

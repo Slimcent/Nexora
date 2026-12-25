@@ -42,6 +42,9 @@ public class ValidationFilterTests
         await app.StartAsync();
         using HttpClient client = app.GetTestClient();
 
+        string[] collection = Assert.IsType<string[]>(await client.GetFromJsonAsync<string[]>("/validation-probe/query-collection?values=first&values=second"));
+        Assert.Equal(["first", "second"], collection);
+
         using HttpResponseMessage invalidRole = await client.PostAsJsonAsync("/validation-probe/role", new CreateRoleRequest());
         Assert.Equal(HttpStatusCode.BadRequest, invalidRole.StatusCode);
         Assert.Equal("application/problem+json", invalidRole.Content.Headers.ContentType?.MediaType);
@@ -90,6 +93,22 @@ public class ValidationFilterTests
             new ToggleRolesRequest { RoleIds = [repeatedId, repeatedId] });
         Assert.Equal(HttpStatusCode.NoContent, validToggles.StatusCode);
 
+        await using (AsyncServiceScope scope = app.Services.CreateAsyncScope())
+        {
+            Assert.Single(scope.ServiceProvider.GetServices<IValidator<UpdateClaimsRequest>>());
+        }
+
+        using HttpResponseMessage invalidClaims = await client.PostAsJsonAsync("/validation-probe/user-claims", new UpdateClaimsRequest
+        {
+            UserId = repeatedId,
+            Menus = [new MenuClaimRequest { MenuId = "bad-id", Claims = [new string('x', 129)] }]
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidClaims.StatusCode);
+        using JsonDocument claimsProblem = JsonDocument.Parse(await invalidClaims.Content.ReadAsStringAsync());
+        JsonElement claimErrors = claimsProblem.RootElement.GetProperty("errors");
+        Assert.True(claimErrors.TryGetProperty("Menus[0].MenuId", out _));
+        Assert.True(claimErrors.TryGetProperty("Menus[0].Claims[0]", out _));
+
 
         using HttpResponseMessage invalid = await client.PostAsJsonAsync("/validation-probe", new ValidationProbeRequest());
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -135,11 +154,12 @@ public class ValidationFilterTests
     {
         public ProbeValidator()
         {
-            RuleFor(x => x.Value).MustAsync((value, cancellationToken) =>
+            RuleFor(x => x.Value).MustAsync(async (value, cancellationToken) =>
             {
+                await Task.Yield();
                 Calls++;
                 ObservedToken = cancellationToken;
-                return Task.FromResult(!string.IsNullOrWhiteSpace(value));
+                return !string.IsNullOrWhiteSpace(value);
             }).WithMessage("Provide a value.");
             RuleFor(x => x.Value).NotEmpty().WithMessage("Provide a value.");
             RuleFor(x => x.Value).Equal("valid").WithMessage("Use a recognised value.");
@@ -161,6 +181,12 @@ public sealed class ValidationProbeRequest
 [Route("validation-probe")]
 public sealed class ValidationProbeController : ControllerBase
 {
+    [HttpGet("query-collection")]
+    public IActionResult QueryCollection([FromQuery] string[] values) => Ok(values);
+
+    [HttpPost("user-claims")]
+    public IActionResult UserClaims([FromBody] UpdateClaimsRequest request) => NoContent();
+
     [HttpPost]
     public IActionResult Probe([FromBody] ValidationProbeRequest request)
     {

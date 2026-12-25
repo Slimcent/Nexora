@@ -29,6 +29,12 @@ public sealed class UnitOfWork : IUnitOfWork
         return _context.AcquireApplicationLockAsync($"Nexora:RoleWrite:{roleId.ToLowerInvariant()}", cancellationToken);
     }
 
+    public Task AcquireRefreshTokenWriteLockAsync(string userId, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _context.AcquireApplicationLockAsync($"Nexora:RefreshTokenWrite:{userId.ToLowerInvariant()}", cancellationToken);
+    }
+
     public bool HasActiveTransaction => _context.Database.CurrentTransaction is not null;
 
     public bool HasSerializableTransaction => _context.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel == IsolationLevel.Serializable;

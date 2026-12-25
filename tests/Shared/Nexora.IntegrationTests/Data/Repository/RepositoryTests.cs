@@ -184,9 +184,9 @@ public class RepositoryTests
         await using NexoraDbContext context = database.CreateContext(interceptors: [observer]);
         IRepository<Organisation> repository = new Repository<Organisation>(context);
         ApplicationUser user = new() { FirstName = "Test", LastName = "User", UserTypeId = 2 };
-        ApplicationRole role = context.Roles.Single(entity => entity.Name == "Owner");
+        ApplicationRole role = context.Roles.Single(entity => entity.Name == SeedingConstants.Roles.OwnerName);
         Organisation organisation = new() { Name = "Tenant" };
-        organisation.Memberships.Add(new OrganisationMembership { User = user, Role = role });
+        organisation.Memberships.Add(new OrganisationMembership { User = user });
         repository.Add(organisation);
         context.SaveChanges();
         context.ChangeTracker.Clear();
@@ -204,9 +204,9 @@ public class RepositoryTests
         Assert.NotEmpty(context.ChangeTracker.Entries());
 
         IRepository<ApplicationUserRole> assignments = new Repository<ApplicationUserRole>(context);
-        ApplicationUserRole assignment = assignments.Add(new ApplicationUserRole { UserId = membership.UserId, RoleId = membership.RoleId });
+        ApplicationUserRole assignment = assignments.Add(new ApplicationUserRole { UserId = membership.UserId, RoleId = role.Id, OrganisationMembershipId = membership.Id });
         context.SaveChanges();
-        Assert.Same(assignment, await assignments.GetByIdAsync([membership.UserId, membership.RoleId]));
+        Assert.Same(assignment, await assignments.GetByIdAsync(assignment.Id));
     }
 
     [Fact]
