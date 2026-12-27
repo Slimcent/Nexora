@@ -106,6 +106,12 @@ public sealed class OrganisationService : IOrganisationService
             };
             user.OrganisationMemberships.Add(membership);
 
+            user.Customer = new Customer
+            {
+                UserId = user.Id,
+                User = user
+            };
+
             user.UserRoles.Add(new ApplicationUserRole
             {
                 RoleId = currentRole.Id,

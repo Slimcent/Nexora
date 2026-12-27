@@ -39,6 +39,7 @@ public class NexoraDbContextModelTests
             (typeof(SubscriptionHistory), nameof(SubscriptionHistory.PreviousStatus), typeof(SubscriptionStatus), [nameof(SubscriptionHistory.PreviousStatusId)], nameof(SubscriptionStatus.HistoriesFromStatus)),
             (typeof(SubscriptionHistory), nameof(SubscriptionHistory.NewStatus), typeof(SubscriptionStatus), [nameof(SubscriptionHistory.NewStatusId)], nameof(SubscriptionStatus.HistoriesToStatus)),
             (typeof(OrganisationInvitation), nameof(OrganisationInvitation.Organisation), typeof(Organisation), [nameof(OrganisationInvitation.OrganisationId)], nameof(Organisation.Invitations)),
+            (typeof(OrganisationInvitation), nameof(OrganisationInvitation.InvitationStatus), typeof(InvitationStatus), [nameof(OrganisationInvitation.InvitationStatusId)], nameof(InvitationStatus.Invitations)),
             (typeof(OrganisationInvitation), nameof(OrganisationInvitation.Role), typeof(ApplicationRole), [nameof(OrganisationInvitation.RoleId)], nameof(ApplicationRole.OrganisationInvitations)),
             (typeof(OrganisationMembership), nameof(OrganisationMembership.Organisation), typeof(Organisation), [nameof(OrganisationMembership.OrganisationId)], nameof(Organisation.Memberships)),
             (typeof(OrganisationMembership), nameof(OrganisationMembership.User), typeof(ApplicationUser), [nameof(OrganisationMembership.UserId)], nameof(ApplicationUser.OrganisationMemberships)),
@@ -116,13 +117,13 @@ public class NexoraDbContextModelTests
             .Select(type => type.GenericTypeArguments[0])
             .ToArray();
 
-        Assert.Equal(38, configuredTypes.Length);
+        Assert.Equal(39, configuredTypes.Length);
         Assert.Equal(configuredTypes.Select(type => type.FullName).Order(),
             model.GetEntityTypes().Select(entity => entity.ClrType.FullName).Order());
 
         IEntityType[] lookups = model.GetEntityTypes()
             .Where(entity => typeof(ISystemLookup).IsAssignableFrom(entity.ClrType)).ToArray();
-        Assert.Equal(9, lookups.Length);
+        Assert.Equal(10, lookups.Length);
         Assert.All(lookups, lookup =>
         {
             Assert.True(typeof(ITracker).IsAssignableFrom(lookup.ClrType));
@@ -151,7 +152,12 @@ public class NexoraDbContextModelTests
         IEntityType invitation = model.FindEntityType(typeof(OrganisationInvitation))!;
         Assert.Equal("binary(32)", invitation.FindProperty(nameof(OrganisationInvitation.TokenHash))!.GetColumnType());
         Assert.Equal(256, invitation.FindProperty(nameof(OrganisationInvitation.Email))!.GetMaxLength());
-        Assert.True(invitation.FindProperty(nameof(OrganisationInvitation.RoleId))!.IsNullable);
+        Assert.False(invitation.FindProperty(nameof(OrganisationInvitation.RoleId))!.IsNullable);
+        Assert.False(invitation.FindProperty(nameof(OrganisationInvitation.InvitationStatusId))!.IsNullable);
+        Assert.Contains(invitation.GetIndexes(), x => x.Properties.Select(p => p.Name).SequenceEqual([nameof(OrganisationInvitation.InvitationStatusId)]));
+        IEntityType invitationStatus = model.FindEntityType(typeof(InvitationStatus))!;
+        Assert.Contains(invitationStatus.GetIndexes(), x => x.IsUnique && x.Properties.Select(p => p.Name).SequenceEqual([nameof(InvitationStatus.Code)]));
+        Assert.Contains(invitationStatus.GetIndexes(), x => x.IsUnique && x.Properties.Select(p => p.Name).SequenceEqual([nameof(InvitationStatus.Name)]));
         Assert.True(invitation.GetIndexes().Single(x => x.Properties.Count == 1 && x.Properties[0].Name == nameof(OrganisationInvitation.TokenHash)).IsUnique);
         Assert.All(invitation.GetForeignKeys(), x => Assert.Equal(DeleteBehavior.Restrict, x.DeleteBehavior));
 
@@ -188,12 +194,15 @@ public class NexoraDbContextModelTests
             migration => Assert.Equal("20261215010246_AddOrganisationMembershipIsCurrent", migration),
             migration => Assert.EndsWith("_SimplifySubscriptionEntitlements", migration, StringComparison.Ordinal),
             migration => Assert.EndsWith("_AddAccountRecoveryEmail", migration, StringComparison.Ordinal),
-            migration => Assert.EndsWith("_ConsolidateIdentityAuthorisation", migration, StringComparison.Ordinal));
+            migration => Assert.EndsWith("_ConsolidateIdentityAuthorisation", migration, StringComparison.Ordinal),
+            migration => Assert.EndsWith("_AddOrganisationInvitationStatuses", migration, StringComparison.Ordinal));
         Assert.False(context.Database.HasPendingModelChanges());
 
         string script = context.GetService<IMigrator>().GenerateScript();
         Assert.Contains("CREATE TABLE [AspNetUsers]", script);
         Assert.Contains("CREATE TABLE [OrganisationInvitations]", script);
+        Assert.Contains("CREATE TABLE [InvitationStatuses]", script);
+        Assert.Contains("FK_OrganisationInvitations_InvitationStatuses_InvitationStatusId", script);
         Assert.Contains("CREATE UNIQUE INDEX [IX_OrganisationInvitations_TokenHash]", script);
         Assert.Contains("CREATE UNIQUE INDEX [RoleNameIndex]", script);
         Assert.Contains("CREATE UNIQUE INDEX [IX_AspNetRoles_Code]", script);

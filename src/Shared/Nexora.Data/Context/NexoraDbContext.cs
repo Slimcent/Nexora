@@ -56,6 +56,7 @@ public class NexoraDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<InvoiceStatus> InvoiceStatuses => Set<InvoiceStatus>();
     public DbSet<Payment> Payments => Set<Payment>();
     public DbSet<PaymentStatus> PaymentStatuses => Set<PaymentStatus>();
+    public DbSet<InvitationStatus> InvitationStatuses => Set<InvitationStatus>();
 
     public DbSet<Menu> Menus => Set<Menu>();
     public DbSet<MenuClaim> MenuClaims => Set<MenuClaim>();

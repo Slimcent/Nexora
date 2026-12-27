@@ -40,6 +40,19 @@ public class ClaimsControllerTests
 {
     private static readonly (string Verb, string Path, string Name)[] ExpectedOperations =
     [
+        ("POST", "/api/organisation-invitation/create-invitation", "create-invitation"),
+        ("POST", "/api/organisation-invitation/create-invitations", "create-invitations"),
+        ("GET", "/api/organisation-invitation/get-invitation", "get-invitation"),
+        ("GET", "/api/organisation-invitation/get-invitations", "get-invitations"),
+        ("GET", "/api/organisation-invitation/get-my-invitations", "get-my-invitations"),
+        ("GET", "/api/organisation-invitation/get-user-invitations", "get-user-invitations"),
+        ("POST", "/api/organisation-invitation/validate-invitation", "validate-invitation"),
+        ("POST", "/api/organisation-invitation/accept-invitation", "accept-invitation"),
+        ("POST", "/api/organisation-invitation/decline-invitation", "decline-invitation"),
+        ("PATCH", "/api/organisation-invitation/revoke-invitation", "revoke-invitation"),
+        ("PATCH", "/api/organisation-invitation/resend-invitation", "resend-invitation"),
+        ("GET", "/api/organisation-invitation/get-invitation-statistics", "get-invitation-statistics"),
+        ("GET", "/api/organisation-invitation/get-organisation-invitations", "get-organisation-invitations"),
         ("GET", "/api/claims/get-role-claims", "get-role-claims"),
         ("PATCH", "/api/claims/update-role-claims", "update-role-claims"),
         ("GET", "/api/claims/get-user-claims", "get-user-claims"),
@@ -194,7 +207,8 @@ public class ClaimsControllerTests
             "get-my-organisations", "get-user-organisations", "select-organisation",
             "create-organisation", "login", "refresh-token", "logout", "logout-all",
             "verify-user", "request-password-reset", "reset-password", "change-password", "update-recovery-email",
-            "request-change-email", "change-email"
+            "request-change-email", "change-email",
+            "get-my-invitations", "validate-invitation", "accept-invitation", "decline-invitation"
         ];
         string[] permissionCodes = GetPermissionCodes().ToArray();
         Assert.Equal(documentationKeys.Keys.Order(StringComparer.Ordinal),
@@ -215,7 +229,8 @@ public class ClaimsControllerTests
             Endpoint endpoint = Assert.Single(app.Services.GetRequiredService<EndpointDataSource>().Endpoints,
                 x => x.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == name);
             IReadOnlyList<IAuthorizeData> authorization = endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>();
-            if (name is OrganisationController.CreateOrganisationEndpoint or "login" or "refresh-token" or "verify-user" or "request-password-reset" or "reset-password")
+            if (name is OrganisationController.CreateOrganisationEndpoint or "login" or "refresh-token" or "verify-user" or "request-password-reset" or "reset-password"
+                or "validate-invitation" or "accept-invitation" or "decline-invitation")
             {
                 Assert.NotNull(endpoint.Metadata.GetMetadata<IAllowAnonymous>());
                 Assert.Empty(authorization);
@@ -224,14 +239,14 @@ public class ClaimsControllerTests
 
             Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());
             bool selfService = name is "logout" or "logout-all" or "change-password" or "update-recovery-email" or "request-change-email" or "change-email"
-                or "get-my-organisations" or "select-organisation";
+                or "get-my-organisations" or "select-organisation" or "get-my-invitations";
             Assert.Equal(selfService ? null : "Authorization", Assert.Single(authorization).Policy);
             protectedCount++;
             using HttpRequestMessage anonymous = new(new HttpMethod(verb), path);
             using HttpResponseMessage rejected = await client.SendAsync(anonymous);
             Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
         }
-        Assert.Equal(72, protectedCount);
+        Assert.Equal(82, protectedCount);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-test-token");
         using HttpResponseMessage invalidToken = await client.GetAsync("/api/claims/get-route-names");
@@ -505,7 +520,7 @@ public class ClaimsControllerTests
 
     private static IEnumerable<string> GetPermissionCodes()
     {
-        return ["activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "leave-organisation", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"];
+        return ["create-invitation", "create-invitations", "get-invitation", "get-invitations", "get-user-invitations", "revoke-invitation", "resend-invitation", "get-invitation-statistics", "get-organisation-invitations", "activation-toggle-menu", "activation-toggle-menu-claim", "add-claims-to-menu", "all-roles", "create-menu", "create-role", "create-roles", "create-staff", "delete-menu", "delete-menu-claim", "delete-role", "delete-roles", "get-all-claims", "get-all-menus", "get-all-permissions", "get-audit-trails", "get-menu", "get-menu-claims", "get-menus-with-claims", "get-organisation", "get-paged-menu-claims", "get-role-claims", "get-roles-page", "get-route-names", "get-staff", "toggle-organisation-status", "toggle-role", "toggle-roles", "toggle-staff-status", "update-menu", "update-organisation", "update-role", "update-role-claims", "update-roles", "update-staff", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "leave-organisation", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"];
     }
 
     public class ServiceProbe : DispatchProxy

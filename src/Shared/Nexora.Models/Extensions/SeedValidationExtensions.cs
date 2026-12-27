@@ -15,6 +15,7 @@ public static class SeedValidationExtensions
         ValidateLookups(nameof(seed.RoleTypes), seed.RoleTypes, required.RoleTypes, errors);
         ValidateLookups(nameof(seed.AuditOutcomes), seed.AuditOutcomes.Select(entry => (entry.Code, entry.Name)), required.AuditOutcomes.Select(entry => (entry.Code, entry.Name)), errors);
         ValidateLookups(nameof(seed.QrCodeTypes), seed.QrCodeTypes, required.QrCodeTypes, errors);
+        ValidateLookups(nameof(seed.InvitationStatuses), seed.InvitationStatuses, required.InvitationStatuses, errors);
         ValidateLookups(nameof(seed.SubscriptionStatuses), seed.SubscriptionStatuses, required.SubscriptionStatuses, errors);
         ValidateLookups(nameof(seed.InvoiceStatuses), seed.InvoiceStatuses, required.InvoiceStatuses, errors);
         ValidateLookups(nameof(seed.PaymentStatuses), seed.PaymentStatuses, required.PaymentStatuses, errors);

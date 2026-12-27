@@ -55,10 +55,12 @@ public static class ServiceCollectionExtensions
         services.AddScoped<StaffService>();
         services.AddScoped<IStaffService>(provider => provider.GetRequiredService<StaffService>());
         services.AddScoped<IOrganisationService, OrganisationService>();
+        services.AddScoped<IOrganisationInvitationService, OrganisationInvitationService>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddScoped<SendCreateUserEmailTask>();
         services.AddScoped<SendResetPasswordEmailTask>();
         services.AddScoped<SendChangeEmailTask>();
+        services.AddScoped<SendOrganisationInvitationEmailTask>();
         services.AddScoped<IJwtAuthenticator, JwtAuthenticator>();
 
         return services;

@@ -1838,6 +1838,63 @@ namespace Nexora.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.InvitationStatus", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)")
+                        .UseCollation("Latin1_General_100_CI_AS");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.Property<bool>("IsSystemDefined")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(true)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(36)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("InvitationStatuses", (string)null);
+                });
+
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.Organisation", b =>
                 {
                     b.Property<string>("Id")
@@ -1909,6 +1966,9 @@ namespace Nexora.Data.Migrations
                     b.Property<DateTimeOffset>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<long>("InvitationStatusId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("OrganisationId")
                         .IsRequired()
                         .HasMaxLength(36)
@@ -1916,6 +1976,7 @@ namespace Nexora.Data.Migrations
                         .HasColumnType("varchar(36)");
 
                     b.Property<string>("RoleId")
+                        .IsRequired()
                         .HasMaxLength(36)
                         .IsUnicode(false)
                         .HasColumnType("varchar(36)");
@@ -1935,6 +1996,8 @@ namespace Nexora.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("InvitationStatusId");
 
                     b.HasIndex("RoleId");
 
@@ -2659,6 +2722,12 @@ namespace Nexora.Data.Migrations
 
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.OrganisationInvitation", b =>
                 {
+                    b.HasOne("Nexora.Models.Entities.SubscriptionManagement.InvitationStatus", "InvitationStatus")
+                        .WithMany("Invitations")
+                        .HasForeignKey("InvitationStatusId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("Nexora.Models.Entities.SubscriptionManagement.Organisation", "Organisation")
                         .WithMany("Invitations")
                         .HasForeignKey("OrganisationId")
@@ -2668,7 +2737,10 @@ namespace Nexora.Data.Migrations
                     b.HasOne("Nexora.Models.Entities.Identity.ApplicationRole", "Role")
                         .WithMany("OrganisationInvitations")
                         .HasForeignKey("RoleId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("InvitationStatus");
 
                     b.Navigation("Organisation");
 
@@ -2828,6 +2900,11 @@ namespace Nexora.Data.Migrations
             modelBuilder.Entity("Nexora.Models.Entities.QRManager.QrCodeType", b =>
                 {
                     b.Navigation("QrCodes");
+                });
+
+            modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.InvitationStatus", b =>
+                {
+                    b.Navigation("Invitations");
                 });
 
             modelBuilder.Entity("Nexora.Models.Entities.SubscriptionManagement.Organisation", b =>

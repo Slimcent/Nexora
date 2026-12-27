@@ -84,6 +84,7 @@ public sealed class OrganisationControllerTests
             Assert.Equal(request.Email, user.UserName);
             Assert.Equal(genderId, user.GenderId);
             Assert.Equal(SeedingConstants.UserTypes.CustomerCode, await database.UserTypes.Where(x => x.Id == user.UserTypeId).Select(x => x.Code).SingleAsync());
+            Assert.Single(await database.Customers.Where(x => x.UserId == user.Id).ToListAsync());
 
             OrganisationMembership owner = await database.OrganisationMemberships.AsNoTracking()
                 .Include(x => x.Organisation).SingleAsync(x => x.UserId == user.Id);
@@ -296,6 +297,7 @@ public sealed class OrganisationControllerTests
 
     [Theory]
     [InlineData("AspNetUsers")]
+    [InlineData("Customers")]
     [InlineData("Organisations")]
     [InlineData("OrganisationMemberships")]
     [InlineData("Subscriptions")]
@@ -539,6 +541,7 @@ public sealed class OrganisationControllerTests
     private static async Task AssertEmpty(NexoraDbContext database, RegistrationQueue queue)
     {
         Assert.False(await database.Users.AnyAsync());
+        Assert.False(await database.Customers.AnyAsync());
         Assert.False(await database.Organisations.AnyAsync());
         Assert.False(await database.OrganisationMemberships.AnyAsync());
         Assert.False(await database.UserRoles.AnyAsync());
@@ -905,7 +908,13 @@ public sealed class OrganisationControllerTests
         QrCodeType type = await setup.QrCodeTypes.SingleAsync(x => x.Code == SeedingConstants.QrCodeTypes.DynamicCode);
         QrCode qr = new() { Name = "Existing", WebsiteUrl = "https://example.test", Type = type, PublicCode = "existing" };
         organisation.QrCodes.Add(qr);
-        OrganisationInvitation invitation = new() { Email = "invitee@example.test", TokenHash = new byte[32], ExpiresAt = DateTimeOffset.UtcNow.AddDays(1) };
+        ApplicationRole invitationRole = await setup.Roles.SingleAsync(x => x.Code == AppConstants.Roles.MemberCode);
+        InvitationStatus invitationStatus = await setup.InvitationStatuses.SingleAsync(x => x.Code == AppConstants.InvitationStatuses.PendingCode);
+        OrganisationInvitation invitation = new()
+        {
+            Email = "invitee@example.test", Role = invitationRole, InvitationStatus = invitationStatus,
+            TokenHash = new byte[32], ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
+        };
         organisation.Invitations.Add(invitation);
         await setup.SaveChangesAsync();
         (string Id, string UserId, bool Active, bool IsCurrent)[] memberships = organisation.Memberships.OrderBy(x => x.Id).Select(x => (x.Id, x.UserId, x.Active, x.IsCurrent)).ToArray();

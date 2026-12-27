@@ -20,6 +20,7 @@ namespace Nexora.Api.Documentation.Definitions
             AddOperations(operations, StaffDocumentation.Operations);
             AddOperations(operations, UserDocumentation.Operations);
             AddOperations(operations, OrganisationDocumentation.Operations);
+            AddOperations(operations, OrganisationInvitationDocumentation.Operations);
 
             AddOperations(operations, AuthenticationDocumentation.Operations);
 

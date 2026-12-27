@@ -22,6 +22,8 @@ public static class SeedingConstants
         public static readonly (string Code, int Version) ScopedIdentityRoleClaimsV1 = ("SCOPED_IDENTITY_ROLE_CLAIMS", 1);
         public static readonly (string Code, int Version) ScopedMenuClaimsV1 = ("SCOPED_MENU_CLAIMS", 1);
         public static readonly (string Code, int Version) OrganisationMembershipPermissionsV1 = ("ORGANISATION_MEMBERSHIP_PERMISSIONS", 1);
+        public static readonly (string Code, int Version) InvitationStatusV1 = ("INVITATION_STATUS", 1);
+        public static readonly (string Code, int Version) OrganisationInvitationPermissionsV1 = ("ORGANISATION_INVITATION_PERMISSIONS", 1);
         public static readonly (string Code, int Version) StaffAndUserManagementPermissionsV1 = ("STAFF_USER_MANAGEMENT_PERMISSIONS", 1);
         public static readonly (string Code, int Version) RoleClaimsV1 = ("ROLE_CLAIMS", 1);
         public static readonly (string Code, int Version) InformationUpdatePermissionsV1 = ("INFORMATION_UPDATE_PERMISSIONS", 1);

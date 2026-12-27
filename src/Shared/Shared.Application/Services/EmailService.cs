@@ -157,6 +157,31 @@ namespace Shared.Application.Services
             _logger.LogInformation("Change email processing completed for user {UserId}.", user.Id);
         }
 
+        public async Task SendOrganisationInvitationEmail(OrganisationInvitationEmailRequest request)
+        {
+            _logger.LogInformation("Sending organisation invitation email for invitation {InvitationId}.", request.InvitationId);
+
+            EmailRequest emailRequest = new()
+            {
+                FromName = _emailSettings.SenderName,
+                FromEmail = _emailSettings.SenderEmail,
+                ToName = request.Email,
+                ToEmail = request.Email,
+                AppUrl = _emailSettings.AppUrl,
+                InvitationId = request.InvitationId,
+                InvitationToken = request.Token,
+                OrganisationName = request.OrganisationName,
+                RoleName = request.RoleName,
+                InvitationExpiresAt = request.ExpiresAt
+            };
+
+            EmailDataRequest emailData = EmailExtension.OrganisationInvitationEmailData(emailRequest);
+
+            await SendEmail(emailData);
+
+            _logger.LogInformation("Organisation invitation email sent successfully for invitation {InvitationId}.", request.InvitationId);
+        }
+
         protected virtual async Task SendEmail(EmailDataRequest request)
         {
             using SmtpClient client = new();

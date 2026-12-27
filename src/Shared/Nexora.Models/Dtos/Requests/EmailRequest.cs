@@ -14,6 +14,11 @@ namespace Nexora.Models.Dtos.Requests
         public string? ResetPasswordToken { get; set; }
         public string? NewEmail { get; set; }
         public string? RecoveryEmail { get; set; }
+        public string? InvitationId { get; set; }
+        public string? InvitationToken { get; set; }
+        public string? OrganisationName { get; set; }
+        public string? RoleName { get; set; }
+        public DateTimeOffset? InvitationExpiresAt { get; set; }
     }
 
     public class EmailDataRequest

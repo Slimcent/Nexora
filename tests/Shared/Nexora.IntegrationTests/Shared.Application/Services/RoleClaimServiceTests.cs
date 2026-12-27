@@ -1926,33 +1926,41 @@ public class RoleClaimServiceTests
 
 
     [Fact]
-    public async Task OrganisationInvitationCanPersistWithoutASelectedRole()
+    public async Task OrganisationInvitationRequiresASelectedRoleAndPersistsItsStatus()
     {
         using SqliteTestDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
         Organisation organisation = new() { Name = "Inviting organisation" };
         string roleId = await context.Roles.Where(x => x.Code == SeedingConstants.Roles.MemberCode).Select(x => x.Id).SingleAsync();
+        long statusId = await context.InvitationStatuses.Where(x => x.Code == AppConstants.InvitationStatuses.PendingCode).Select(x => x.Id).SingleAsync();
         OrganisationInvitation defaultInvitation = new()
         {
-            Organisation = organisation, Email = "default@example.invalid", TokenHash = new byte[32], ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
+            OrganisationId = organisation.Id, Email = "default@example.invalid", InvitationStatusId = statusId, TokenHash = new byte[32], ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
         };
         OrganisationInvitation selectedInvitation = new()
         {
-            Organisation = organisation, Email = "selected@example.invalid", RoleId = roleId, TokenHash = Enumerable.Repeat((byte)1, 32).ToArray(),
+            OrganisationId = organisation.Id, Email = "selected@example.invalid", RoleId = roleId, InvitationStatusId = statusId, TokenHash = Enumerable.Repeat((byte)1, 32).ToArray(),
             ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
         };
-        context.OrganisationInvitations.AddRange(defaultInvitation, selectedInvitation);
+        context.Organisations.Add(organisation);
+        await context.SaveChangesAsync();
+        context.OrganisationInvitations.Add(defaultInvitation);
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        context.Entry(defaultInvitation).State = EntityState.Detached;
+
+        context.OrganisationInvitations.Add(selectedInvitation);
         await context.SaveChangesAsync();
         context.ChangeTracker.Clear();
 
-        OrganisationInvitation storedDefault = await context.OrganisationInvitations.Include(x => x.Organisation).SingleAsync(x => x.Id == defaultInvitation.Id);
-        OrganisationInvitation storedSelected = await context.OrganisationInvitations.Include(x => x.Role).SingleAsync(x => x.Id == selectedInvitation.Id);
-        Assert.Null(storedDefault.RoleId);
-        Assert.Null(storedDefault.AcceptedAt);
-        Assert.Equal(organisation.Id, storedDefault.Organisation.Id);
+        Assert.False(await context.OrganisationInvitations.AnyAsync(x => x.Id == defaultInvitation.Id));
+        OrganisationInvitation storedSelected = await context.OrganisationInvitations.Include(x => x.Role).Include(x => x.InvitationStatus)
+            .SingleAsync(x => x.Id == selectedInvitation.Id);
+        Assert.Equal(statusId, storedSelected.InvitationStatus.Id);
+        Assert.Null(storedSelected.AcceptedAt);
+        Assert.Equal(organisation.Id, storedSelected.OrganisationId);
         Assert.Equal(roleId, storedSelected.Role!.Id);
         Assert.Equal(32, storedSelected.TokenHash.Length);
-        Assert.NotEqual(default, storedDefault.CreatedAt);
+        Assert.NotEqual(default, storedSelected.CreatedAt);
     }
 
 
