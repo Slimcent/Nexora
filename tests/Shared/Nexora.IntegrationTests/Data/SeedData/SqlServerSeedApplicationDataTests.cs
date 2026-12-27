@@ -1,3 +1,10 @@
+using System.Diagnostics;
+using System.Xml.Linq;
+using Xunit.Abstractions;
+using Nexora.BackgroundTasks.Interfaces;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Nexora.IntegrationTests.Shared.Application.Infrastructures.Authorization;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Identity;
@@ -37,8 +44,639 @@ using Xunit;
 
 namespace Nexora.IntegrationTests.Data.SeedData;
 
-public class SqlServerSeedApplicationDataTests
+public class SqlServerSeedApplicationDataTests(ITestOutputHelper output)
 {
+    [SqlServerTheory]
+    [InlineData("preserve")]
+    [InlineData("missing role")]
+    [InlineData("ambiguous status")]
+    public async Task InvitationMigrationPreservesLegacyRowsOrRollsBackAmbiguousHistory(string scenario)
+    {
+        const string previous = "20261221215709_ConsolidateIdentityAuthorisation";
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        IMigrator migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(previous);
+        await SeedHistoricalIdentityReferences(context);
+        Organisation organisation = new() { Name = "Legacy invitation tenant" };
+        context.Organisations.Add(organisation);
+        await context.SaveChangesAsync();
+
+        string roleId = await context.Roles.Where(x => x.Code == AppConstants.Roles.MemberCode).Select(x => x.Id).SingleAsync();
+        string pending = Guid.NewGuid().ToString();
+        string accepted = Guid.NewGuid().ToString();
+        string expired = Guid.NewGuid().ToString();
+        byte[] pendingHash = Enumerable.Repeat((byte)11, 32).ToArray();
+        byte[] acceptedHash = Enumerable.Repeat((byte)12, 32).ToArray();
+        byte[] expiredHash = Enumerable.Repeat((byte)13, 32).ToArray();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string? pendingRoleId = scenario == "missing role" ? null : roleId;
+        bool active = scenario != "ambiguous status";
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [OrganisationInvitations] ([Id], [OrganisationId], [RoleId], [Email], [TokenHash], [ExpiresAt], [AcceptedAt], [Active], [CreatedAt], [UpdatedAt])
+            VALUES ({pending}, {organisation.Id}, {pendingRoleId}, 'pending@example.invalid', {pendingHash}, {now.AddDays(1)}, NULL, {active}, {now.UtcDateTime}, {now.UtcDateTime}),
+                   ({accepted}, {organisation.Id}, {roleId}, 'accepted@example.invalid', {acceptedHash}, {now.AddDays(-1)}, {now.AddDays(-2)}, 0, {now.UtcDateTime}, {now.UtcDateTime}),
+                   ({expired}, {organisation.Id}, {roleId}, 'expired@example.invalid', {expiredHash}, {now.AddDays(-1)}, NULL, 1, {now.UtcDateTime}, {now.UtcDateTime});
+            """);
+
+        if (scenario != "preserve")
+        {
+            SqlException failure = await Assert.ThrowsAsync<SqlException>(() => migrator.MigrateAsync());
+            Assert.Equal(51000, failure.Number);
+            Assert.Contains(scenario == "missing role" ? "no selected role" : "explicit status", failure.Message);
+            Assert.Equal(previous, (await context.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(3, await context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [OrganisationInvitations]").SingleAsync());
+            Assert.Equal(1, await context.Database.SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID('InvitationStatuses') IS NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+            return;
+        }
+
+        await migrator.MigrateAsync();
+        Assert.False(context.Database.HasPendingModelChanges());
+        List<OrganisationInvitation> invitations = await context.OrganisationInvitations.AsNoTracking().Include(x => x.InvitationStatus).ToListAsync();
+        Assert.Equal(3, invitations.Count);
+        foreach ((string id, string code, byte[] hash) in new[]
+        {
+            (pending, AppConstants.InvitationStatuses.PendingCode, pendingHash),
+            (accepted, AppConstants.InvitationStatuses.AcceptedCode, acceptedHash),
+            (expired, AppConstants.InvitationStatuses.ExpiredCode, expiredHash)
+        })
+        {
+            OrganisationInvitation invitation = Assert.Single(invitations, x => x.Id == id);
+            Assert.Equal(organisation.Id, invitation.OrganisationId);
+            Assert.Equal(roleId, invitation.RoleId);
+            Assert.Equal(code, invitation.InvitationStatus.Code);
+            Assert.Equal(hash, invitation.TokenHash);
+        }
+
+        await SeedApplicationData.EnsurePopulated(context);
+        await SeedApplicationData.EnsurePopulated(context);
+        Assert.Equal(5, await context.InvitationStatuses.CountAsync());
+        long revoked = await context.InvitationStatuses.Where(x => x.Code == AppConstants.InvitationStatuses.RevokedCode).Select(x => x.Id).SingleAsync();
+        await context.OrganisationInvitations.Where(x => x.Id == pending).ExecuteUpdateAsync(x => x.SetProperty(invitation => invitation.InvitationStatusId, revoked));
+        SqlException downgradeFailure = await Assert.ThrowsAsync<SqlException>(() => migrator.MigrateAsync(previous));
+        Assert.Equal(51000, downgradeFailure.Number);
+        Assert.Contains("cannot preserve", downgradeFailure.Message);
+
+        long pendingStatus = await context.InvitationStatuses.Where(x => x.Code == AppConstants.InvitationStatuses.PendingCode).Select(x => x.Id).SingleAsync();
+        await context.OrganisationInvitations.Where(x => x.Id == pending).ExecuteUpdateAsync(x => x.SetProperty(invitation => invitation.InvitationStatusId, pendingStatus));
+        await migrator.MigrateAsync(previous);
+        Assert.Equal(3, await context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [OrganisationInvitations]").SingleAsync());
+        Assert.False(await context.SeedHistory.AnyAsync(x => x.Code == SeedingConstants.Operations.InvitationStatusV1.Code));
+        await migrator.MigrateAsync();
+        await SeedApplicationData.EnsurePopulated(context);
+        Assert.Equal(5, await context.InvitationStatuses.CountAsync());
+    }
+
+    [SqlServerFact]
+    public async Task InvitationSeedsPreserveExistingStatusesAndGrantOnlyTheIntendedRoles()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        // Exercise the current model in an isolated database while its migration is pending.
+        await context.Database.EnsureCreatedAsync();
+        InvitationStatus existing = new() { Code = AppConstants.InvitationStatuses.PendingCode, Name = "Existing Pending", Active = false };
+        context.InvitationStatuses.Add(existing);
+        await context.SaveChangesAsync();
+
+        await SeedApplicationData.EnsurePopulated(context);
+        await SeedApplicationData.EnsurePopulated(context);
+
+        Assert.Equal(5, await context.InvitationStatuses.CountAsync());
+        InvitationStatus pending = await context.InvitationStatuses.AsNoTracking().SingleAsync(x => x.Code == AppConstants.InvitationStatuses.PendingCode);
+        Assert.Equal(existing.Id, pending.Id);
+        Assert.Equal("Existing Pending", pending.Name);
+        Assert.False(pending.Active);
+        Assert.Equal(1, await context.SeedHistory.CountAsync(x => x.Code == SeedingConstants.Operations.InvitationStatusV1.Code && x.Version == 1));
+        Assert.Equal(1, await context.SeedHistory.CountAsync(x => x.Code == SeedingConstants.Operations.OrganisationInvitationPermissionsV1.Code && x.Version == 1));
+
+        string[] managementRoles = await context.RoleClaims.Where(x => x.Active
+            && x.ClaimType == AppConstants.Administration.ClaimType && x.ClaimValue == AppConstants.InvitationEndpoints.CreateInvitation)
+            .Select(x => x.Role!.Code).OrderBy(x => x).ToArrayAsync();
+        Assert.Equal(new[] { AppConstants.Roles.AdminCode, AppConstants.Roles.OwnerCode, AppConstants.Roles.SuperAdminCode }, managementRoles);
+        string[] catalogueRoles = await context.RoleClaims.Where(x => x.Active
+            && x.ClaimType == AppConstants.Administration.ClaimType && x.ClaimValue == AppConstants.InvitationEndpoints.GetOrganisationInvitations)
+            .Select(x => x.Role!.Code).ToArrayAsync();
+        Assert.Equal(new[] { AppConstants.Roles.SuperAdminCode }, catalogueRoles);
+        Assert.Equal(2, await context.MenuClaims.CountAsync(x => x.Active && x.ClaimValue == AppConstants.InvitationEndpoints.CreateInvitation));
+        Assert.Equal(1, await context.MenuClaims.CountAsync(x => x.Active && x.ClaimValue == AppConstants.InvitationEndpoints.GetOrganisationInvitations));
+    }
+
+    [SqlServerFact]
+    public async Task InvitationCataloguePagesOrganisationsAndLimitsEachPreviewToTen()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext context = database.CreateContext();
+        await context.Database.EnsureCreatedAsync();
+        await SeedApplicationData.EnsurePopulated(context);
+
+        Organisation populated = new() { Name = "Alpha invitations" };
+        Organisation empty = new() { Name = "Beta empty" };
+        ApplicationRole role = await context.Roles.SingleAsync(x => x.Code == AppConstants.Roles.MemberCode);
+        InvitationStatus pending = await context.InvitationStatuses.SingleAsync(x => x.Code == AppConstants.InvitationStatuses.PendingCode);
+        InvitationStatus accepted = await context.InvitationStatuses.SingleAsync(x => x.Code == AppConstants.InvitationStatuses.AcceptedCode);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        context.Organisations.AddRange(populated, empty);
+        for (int index = 0; index < 12; index++)
+        {
+            byte[] tokenHash = new byte[32];
+            tokenHash[0] = (byte)index;
+            context.OrganisationInvitations.Add(new OrganisationInvitation
+            {
+                Organisation = populated,
+                Role = role,
+                InvitationStatus = index == 0 ? accepted : pending,
+                ExpiresAt = index < 2 ? now.AddDays(-1) : now.AddDays(1),
+                Email = $"RECIPIENT{index:D2}@EXAMPLE.INVALID",
+                TokenHash = tokenHash
+            });
+        }
+        for (int tenant = 0; tenant < 40; tenant++)
+        {
+            Organisation additional = new() { Name = $"Tenant {tenant:D2}" };
+            for (int offer = 0; offer < 32; offer++)
+            {
+                string address = $"TENANT{tenant:D2}RECIPIENT{offer:D2}@EXAMPLE.INVALID";
+                additional.Invitations.Add(new OrganisationInvitation
+                {
+                    Role = role, InvitationStatus = pending, Email = address, ExpiresAt = now.AddDays(1),
+                    TokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(address))
+                });
+            }
+
+            context.Organisations.Add(additional);
+        }
+        await context.SaveChangesAsync();
+
+        InvitationQueryObserver observer = new();
+        await using WebApplication app = database.CreateApp("Testing", services =>
+        {
+            ConfigurationManager configuration = new();
+            configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+            services.AddNexoraApi(configuration);
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(observer));
+        });
+        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+        IOrganisationInvitationService service = scope.ServiceProvider.GetRequiredService<IOrganisationInvitationService>();
+
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        Result<PagedResponse<OrganisationInvitationsResponse>> result = await service.GetOrganisationInvitations(new GetOrganisationInvitationsRequest { PageSize = 2 });
+
+        stopwatch.Stop();
+        Assert.True(result.IsSuccess, result.Error);
+        PagedResponse<OrganisationInvitationsResponse> page = Assert.IsType<PagedResponse<OrganisationInvitationsResponse>>(result.Value);
+        IEnumerable<OrganisationInvitationsResponse> items = Assert.IsAssignableFrom<IEnumerable<OrganisationInvitationsResponse>>(page.Items);
+        Assert.Equal(2, items.Count());
+        Assert.Equal(42L, page.MetaData!.TotalCount);
+        Assert.Equal(21L, page.MetaData.TotalPages);
+        OrganisationInvitationsResponse populatedResponse = Assert.Single(items, x => x.OrganisationId == populated.Id);
+        Assert.Equal(12L, populatedResponse.Statistics.TotalInvitations);
+        Assert.Equal(10L, populatedResponse.Statistics.PendingInvitations);
+        Assert.Equal(1L, populatedResponse.Statistics.ExpiredInvitations);
+        Assert.Equal(1L, populatedResponse.Statistics.AcceptedInvitations);
+        Assert.Equal(10, populatedResponse.Invitations.Count());
+        Assert.Equal(populatedResponse.Invitations.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.InvitationId, StringComparer.Ordinal).Select(x => x.InvitationId),
+            populatedResponse.Invitations.Select(x => x.InvitationId));
+        OrganisationInvitationsResponse emptyResponse = Assert.Single(items, x => x.OrganisationId == empty.Id);
+        Assert.Empty(emptyResponse.Invitations);
+        Assert.Equal(0L, emptyResponse.Statistics.TotalInvitations);
+        Assert.Equal(5, observer.Commands.Count);
+        SqlCommand aggregate = Assert.Single(observer.Commands, x => x.CommandText.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase));
+        SqlCommand preview = Assert.Single(observer.Commands, x => x.CommandText.Contains("COUNT_BIG", StringComparison.OrdinalIgnoreCase) && x.CommandText.Contains("[OrganisationInvitations]", StringComparison.Ordinal) && !ReferenceEquals(x, aggregate));
+        Assert.Contains("ORDER BY", preview.CommandText);
+        output.WriteLine($"Catalogue: 42 organisations, 1292 invitations, {observer.Commands.Count} reads, {stopwatch.Elapsed.TotalMilliseconds:F1} ms including materialisation and cold query compilation.");
+        output.WriteLine($"Reader execution: {observer.ReaderMilliseconds:F1} ms total.");
+        await context.Database.OpenConnectionAsync();
+        SqlConnection connection = (SqlConnection)context.Database.GetDbConnection();
+        try
+        {
+            foreach (SqlCommand command in new[] { aggregate, preview })
+            {
+                command.Connection = connection;
+                command.CommandText = $"SET STATISTICS XML ON;\n{command.CommandText};\nSET STATISTICS XML OFF;";
+                await using SqlDataReader planReader = await command.ExecuteReaderAsync();
+                List<XDocument> executionPlans = [];
+                do
+                {
+                    if (planReader.FieldCount != 1)
+                    {
+                        continue;
+                    }
+
+                    while (await planReader.ReadAsync())
+                    {
+                        if (planReader.GetValue(0) is string xml && xml.Contains("<ShowPlanXML", StringComparison.Ordinal))
+                        {
+                            executionPlans.Add(XDocument.Parse(xml));
+                        }
+                    }
+                }
+                while (await planReader.NextResultAsync());
+
+                XDocument executionPlan = Assert.Single(executionPlans);
+                IEnumerable<string> indexes = executionPlan.Descendants().Where(x => x.Name.LocalName == "Object")
+                    .Select(x => (string?)x.Attribute("Index")).OfType<string>().Distinct();
+                output.WriteLine($"{(ReferenceEquals(command, aggregate) ? "Aggregate" : "Preview")} actual plan indexes: {string.Join(", ", indexes)}");
+            }
+        }
+        finally
+        {
+            foreach (SqlCommand command in observer.Commands)
+            {
+                await command.DisposeAsync();
+            }
+        }
+    }
+
+    [SqlServerFact]
+    public async Task InvitationManagementQueuesCommittedOffersAndRejectsRetiredTokens()
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext reader = database.CreateContext();
+        await reader.Database.EnsureCreatedAsync();
+        await SeedApplicationData.EnsurePopulated(reader);
+        Organisation organisation = new() { Name = "Invitation lifecycle" };
+        reader.Organisations.Add(organisation);
+        await reader.SaveChangesAsync();
+
+        InvitationQueue queue = new(database);
+        InvitationCommitFailure failure = new();
+        await using WebApplication app = database.CreateApp("Testing", services =>
+        {
+            ConfigurationManager configuration = new();
+            configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+            services.AddNexoraApi(configuration);
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(failure));
+            services.AddSingleton<IBackgroundTaskQueue>(queue);
+        });
+        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+        IOrganisationInvitationService service = scope.ServiceProvider.GetRequiredService<IOrganisationInvitationService>();
+        IHttpContextAccessor httpContext = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+        long staffTypeId = await reader.UserTypes.Where(x => x.Code == AppConstants.UserTypes.StaffCode).Select(x => x.Id).SingleAsync();
+        ApplicationUser caller = new() { Email = "staff@example.invalid", UserName = "staff", UserTypeId = staffTypeId };
+        reader.Users.Add(caller);
+        await reader.SaveChangesAsync();
+        httpContext.HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, caller.Id)], "test"))
+        };
+        ApplicationRole role = await reader.Roles.SingleAsync(x => x.Code == AppConstants.Roles.MemberCode);
+        CreateInvitationRequest request = new() { OrganisationId = organisation.Id, RoleId = role.Id, Email = "first@example.invalid" };
+
+        Result<string> creation = await service.CreateInvitation(request);
+        Assert.Equal(ResultStatus.Created, creation.Status);
+        string firstId = Assert.IsType<string>(creation.Value);
+        OrganisationInvitationEmailRequest firstJob = Assert.Single(queue.CommittedRequests);
+        Assert.Equal(firstId, firstJob.InvitationId);
+        Assert.Equal(ResultStatus.Conflict, (await service.CreateInvitation(request)).Status);
+        Assert.Single(queue.CommittedRequests);
+
+        CreateInvitationsRequest bulkRequest = new()
+        {
+            OrganisationId = organisation.Id,
+            Invitations = [new InvitationRequest { RoleId = role.Id, Email = "second@example.invalid" }, new InvitationRequest { RoleId = role.Id, Email = "third@example.invalid" }]
+        };
+        failure.Enabled = true;
+        await using (AsyncServiceScope failedScope = app.Services.CreateAsyncScope())
+        {
+            IOrganisationInvitationService failedService = failedScope.ServiceProvider.GetRequiredService<IOrganisationInvitationService>();
+            InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => failedService.CreateInvitations(bulkRequest));
+            Assert.Equal(InvitationCommitFailure.Message, error.Message);
+        }
+        failure.Enabled = false;
+        Assert.Single(queue.CommittedRequests);
+        Assert.Equal(1, await reader.OrganisationInvitations.CountAsync());
+
+        Result<int> bulk = await service.CreateInvitations(bulkRequest);
+        Assert.Equal(ResultStatus.Created, bulk.Status);
+        Assert.Equal(2, bulk.Value);
+        Assert.Equal(3, queue.CommittedRequests.Count);
+
+        Result<PagedResponse<OrganisationInvitationResponse>> listed = await service.GetInvitations(new GetInvitationsRequest
+        {
+            OrganisationId = organisation.Id,
+            RoleId = role.Id,
+            PageSize = 2,
+            SearchTerm = "example.invalid"
+        });
+        Assert.True(listed.IsSuccess, listed.Error);
+        Assert.Equal(2, listed.Value!.Items!.Count());
+        Assert.Equal(3, listed.Value.MetaData!.TotalCount);
+        Result<OrganisationInvitationResponse> detail = await service.GetInvitation(new GetInvitationRequest { InvitationId = firstId });
+        Assert.True(detail.IsSuccess, detail.Error);
+        Assert.Equal(firstId, detail.Value!.InvitationId);
+
+        Result<string> resend = await service.ResendInvitation(new InvitationIdRequest { InvitationId = firstId });
+        Assert.True(resend.IsSuccess, resend.Error);
+        Assert.Equal(4, queue.CommittedRequests.Count);
+        OrganisationInvitationEmailRequest replacement = queue.CommittedRequests[^1];
+        Assert.Equal(firstId, replacement.InvitationId);
+        Assert.NotEqual(firstJob.Token, replacement.Token);
+        Result<ValidateInvitationResponse> retiredToken = await service.ValidateInvitation(new InvitationTokenRequest { InvitationId = firstId, Token = firstJob.Token });
+        Assert.Equal(ResultStatus.ValidationError, retiredToken.Status);
+        Result<string> decline = await service.DeclineInvitation(new InvitationTokenRequest { InvitationId = firstId, Token = replacement.Token });
+        Assert.True(decline.IsSuccess, decline.Error);
+
+        string secondId = Assert.Single(queue.CommittedRequests, x => x.Email == "second@example.invalid").InvitationId;
+        Result<string> revoke = await service.RevokeInvitation(new InvitationIdRequest { InvitationId = secondId });
+        Assert.True(revoke.IsSuccess, revoke.Error);
+
+        Result<InvitationStatisticsResponse> statistics = await service.GetInvitationStatistics(new GetInvitationStatisticsRequest { OrganisationId = organisation.Id });
+        Assert.True(statistics.IsSuccess, statistics.Error);
+        Assert.Equal(3L, statistics.Value!.TotalInvitations);
+        Assert.Equal(1L, statistics.Value.PendingInvitations);
+        Assert.Equal(1L, statistics.Value.DeclinedInvitations);
+        Assert.Equal(1L, statistics.Value.RevokedInvitations);
+    }
+
+    [SqlServerTheory]
+    [InlineData("create", false)]
+    [InlineData("accept", false)]
+    [InlineData("accept", true)]
+    [InlineData("revoke", false)]
+    [InlineData("decline", false)]
+    [InlineData("resend", false)]
+    public async Task ConcurrentInvitationWritesCommitAtMostOneCompatibleOutcome(string competingOperation, bool distinctInvitations)
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext reader = database.CreateContext();
+        await reader.Database.MigrateAsync();
+        await SeedApplicationData.EnsurePopulated(reader);
+        InvitationRaceGate gate = new();
+        InvitationQueue queue = new(database);
+        await using WebApplication app = database.CreateApp("Testing", services =>
+        {
+            ConfigurationManager configuration = new();
+            configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+            services.AddNexoraApi(configuration);
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(gate));
+            services.AddSingleton<IBackgroundTaskQueue>(queue);
+        });
+        ApplicationUser staff = await AddStaffCaller(reader);
+        Organisation organisation = new() { Name = "Invitation race" };
+        reader.Organisations.Add(organisation);
+        ApplicationRole role = await reader.Roles.SingleAsync(x => x.Code == AppConstants.Roles.MemberCode);
+        InvitationStatus pending = await reader.InvitationStatuses.SingleAsync(x => x.Code == AppConstants.InvitationStatuses.PendingCode);
+        long customerTypeId = await reader.UserTypes.Where(x => x.Code == AppConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        const string email = "race-recipient@example.invalid";
+        const string normalizedEmail = "RACE-RECIPIENT@EXAMPLE.INVALID";
+        ApplicationUser recipient = new()
+        {
+            UserName = email, NormalizedUserName = normalizedEmail, Email = email, NormalizedEmail = normalizedEmail,
+            EmailConfirmed = true, UserTypeId = customerTypeId, SecurityStamp = Guid.NewGuid().ToString()
+        };
+        reader.Users.Add(recipient);
+
+        const string firstToken = "race-first-token";
+        const string secondToken = "race-second-token";
+        OrganisationInvitation firstInvitation = new()
+        {
+            Organisation = organisation, Role = role, InvitationStatus = pending, Email = normalizedEmail,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(1), TokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(firstToken))
+        };
+        OrganisationInvitation secondInvitation = new()
+        {
+            Organisation = organisation, Role = role, InvitationStatus = pending, Email = normalizedEmail,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(1), TokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(secondToken))
+        };
+        if (competingOperation != "create")
+        {
+            reader.OrganisationInvitations.Add(firstInvitation);
+        }
+        if (distinctInvitations)
+        {
+            reader.OrganisationInvitations.Add(secondInvitation);
+        }
+        await reader.SaveChangesAsync();
+
+        Task<Result<string>> first = Write(competingOperation == "create" ? "create" : "accept", firstInvitation.Id, firstToken);
+        Task<Result<string>> second = Write(competingOperation, distinctInvitations ? secondInvitation.Id : firstInvitation.Id, distinctInvitations ? secondToken : firstToken);
+        Result<string>[] outcomes;
+        try
+        {
+            await gate.BothStarted.Task.WaitAsync(TimeSpan.FromSeconds(25));
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            outcomes = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(45));
+        }
+
+        Assert.Single(outcomes, x => x.IsSuccess);
+        List<OrganisationInvitation> invitations = await reader.OrganisationInvitations.AsNoTracking().Include(x => x.InvitationStatus).ToListAsync();
+        int memberships = await reader.OrganisationMemberships.CountAsync(x => x.UserId == recipient.Id && x.OrganisationId == organisation.Id && x.Active);
+        int assignments = await reader.UserRoles.CountAsync(x => x.UserId == recipient.Id && x.OrganisationMembership!.OrganisationId == organisation.Id && x.Active);
+        Assert.Equal(memberships, assignments);
+        Assert.Equal(memberships, invitations.Count(x => x.InvitationStatus.Code == AppConstants.InvitationStatuses.AcceptedCode));
+        Assert.InRange(memberships, 0, 1);
+        if (competingOperation == "create")
+        {
+            Assert.Single(invitations, x => x.InvitationStatus.Code == AppConstants.InvitationStatuses.PendingCode);
+            Assert.Single(queue.CommittedRequests);
+        }
+        else
+        {
+            Assert.Equal(distinctInvitations ? 2 : 1, invitations.Count);
+            Assert.Equal(competingOperation == "resend" && outcomes[1].IsSuccess ? 1 : 0, queue.CommittedRequests.Count);
+            if (outcomes[0].IsSuccess || competingOperation == "accept")
+            {
+                Assert.Equal(1, memberships);
+            }
+            else
+            {
+                Assert.Equal(0, memberships);
+                string expectedStatus = competingOperation == "revoke" ? AppConstants.InvitationStatuses.RevokedCode
+                    : competingOperation == "decline" ? AppConstants.InvitationStatuses.DeclinedCode : AppConstants.InvitationStatuses.PendingCode;
+                Assert.Equal(expectedStatus, Assert.Single(invitations).InvitationStatus.Code);
+            }
+        }
+
+        async Task<Result<string>> Write(string operation, string invitationId, string token)
+        {
+            await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+            IHttpContextAccessor accessor = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+            string callerId = operation == "accept" || operation == "decline" ? recipient.Id : staff.Id;
+            accessor.HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, callerId)], "test"))
+            };
+            IOrganisationInvitationService service = scope.ServiceProvider.GetRequiredService<IOrganisationInvitationService>();
+            return operation switch
+            {
+                "create" => await service.CreateInvitation(new CreateInvitationRequest { OrganisationId = organisation.Id, RoleId = role.Id, Email = email }),
+                "accept" => await service.AcceptInvitation(new AcceptInvitationRequest { InvitationId = invitationId, Token = token }),
+                "revoke" => await service.RevokeInvitation(new InvitationIdRequest { InvitationId = invitationId }),
+                "decline" => await service.DeclineInvitation(new InvitationTokenRequest { InvitationId = invitationId, Token = token }),
+                "resend" => await service.ResendInvitation(new InvitationIdRequest { InvitationId = invitationId }),
+                _ => throw new ArgumentOutOfRangeException(nameof(operation))
+            };
+        }
+    }
+
+    private sealed class InvitationCommitFailure : DbTransactionInterceptor
+    {
+        internal const string Message = "Controlled invitation commit rejection.";
+        internal bool Enabled { get; set; }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default) =>
+            Enabled && transaction.IsolationLevel == System.Data.IsolationLevel.Serializable
+                ? ValueTask.FromException<InterceptionResult>(new InvalidOperationException(Message))
+                : ValueTask.FromResult(result);
+    }
+
+    private sealed class InvitationQueryObserver : DbCommandInterceptor
+    {
+        internal List<SqlCommand> Commands { get; } = [];
+        internal double ReaderMilliseconds { get; private set; }
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            SqlCommand copy = new(command.CommandText);
+            foreach (SqlParameter parameter in command.Parameters)
+            {
+                copy.Parameters.Add((SqlParameter)((ICloneable)parameter).Clone());
+            }
+
+            Commands.Add(copy);
+            ReaderMilliseconds += eventData.Duration.TotalMilliseconds;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class InvitationRaceGate : DbTransactionInterceptor
+    {
+        private int _started;
+        internal TaskCompletionSource BothStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<DbTransaction> TransactionStartedAsync(DbConnection connection, TransactionEndEventData eventData, DbTransaction result, CancellationToken cancellationToken = default)
+        {
+            if (result.IsolationLevel == System.Data.IsolationLevel.Serializable)
+            {
+                if (Interlocked.Increment(ref _started) == 2)
+                {
+                    BothStarted.TrySetResult();
+                }
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    [SqlServerTheory]
+    [InlineData("new", false)]
+    [InlineData("signed out", false)]
+    [InlineData("signed in", false)]
+    [InlineData("new", true)]
+    [InlineData("signed in", true)]
+    public async Task InvitationAcceptanceCommitsTheScopedRoleAndPreservesCurrentOrganisation(string scenario, bool rejectCommit)
+    {
+        await using SeedDatabase database = new();
+        await using NexoraDbContext reader = database.CreateContext();
+        await reader.Database.EnsureCreatedAsync();
+        await SeedApplicationData.EnsurePopulated(reader);
+        InvitationCommitFailure failure = new();
+        await using WebApplication app = database.CreateApp("Testing", services =>
+        {
+            ConfigurationManager configuration = new();
+            configuration.AddInMemoryCollection(JwtTestConfiguration.Values());
+            services.AddNexoraApi(configuration);
+            services.AddScoped<NexoraDbContext>(_ => database.CreateContext(failure));
+        });
+        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+        UserManager<ApplicationUser> users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        IHttpContextAccessor httpContext = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+        IOrganisationInvitationService service = scope.ServiceProvider.GetRequiredService<IOrganisationInvitationService>();
+        const string email = "invitee@example.invalid";
+        const string password = "Invitation-test!234";
+        const string token = "invitation-integration-test";
+        Organisation invited = new() { Name = "Inviting organisation" };
+        Organisation current = new() { Name = "Existing organisation" };
+        ApplicationRole role = await reader.Roles.SingleAsync(x => x.Code == AppConstants.Roles.MemberCode);
+        InvitationStatus pending = await reader.InvitationStatuses.SingleAsync(x => x.Code == AppConstants.InvitationStatuses.PendingCode);
+        long customerTypeId = await reader.UserTypes.Where(x => x.Code == AppConstants.UserTypes.CustomerCode).Select(x => x.Id).SingleAsync();
+        if (scenario != "new")
+        {
+            ApplicationUser user = new() { Email = email, UserName = email, EmailConfirmed = true, UserTypeId = customerTypeId };
+            Assert.True((await users.CreateAsync(user, password)).Succeeded);
+            reader.OrganisationMemberships.Add(new OrganisationMembership { Organisation = current, UserId = user.Id, IsCurrent = true });
+            if (scenario == "signed in")
+            {
+                httpContext.HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.Id)], "test"))
+                };
+            }
+        }
+
+        OrganisationInvitation invitation = new()
+        {
+            Organisation = invited,
+            Role = role,
+            InvitationStatus = pending,
+            Email = users.NormalizeEmail(email)!,
+            TokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(token)),
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
+        };
+        reader.OrganisationInvitations.Add(invitation);
+        await reader.SaveChangesAsync();
+
+        Result<ValidateInvitationResponse> preview = await service.ValidateInvitation(new InvitationTokenRequest { InvitationId = invitation.Id, Token = token });
+        Assert.True(preview.IsSuccess, preview.Error);
+        Assert.Equal(scenario != "new", preview.Value!.UserExists);
+        Assert.Null(await reader.OrganisationInvitations.Where(x => x.Id == invitation.Id).Select(x => x.AcceptedAt).SingleAsync());
+
+        AcceptInvitationRequest request = new()
+        {
+            InvitationId = invitation.Id,
+            Token = token,
+            FirstName = scenario == "new" ? "Invited" : null,
+            LastName = scenario == "new" ? "Customer" : null,
+            Password = scenario == "signed in" ? null : password,
+            ConfirmPassword = scenario == "new" ? password : null
+        };
+
+        if (rejectCommit)
+        {
+            failure.Enabled = true;
+            InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.AcceptInvitation(request));
+            Assert.Equal(InvitationCommitFailure.Message, error.Message);
+            Assert.False(await reader.OrganisationMemberships.AnyAsync(x => x.OrganisationId == invited.Id));
+            Assert.False(await reader.UserRoles.AnyAsync(x => x.OrganisationMembership!.OrganisationId == invited.Id));
+            Assert.Null(await reader.OrganisationInvitations.Where(x => x.Id == invitation.Id).Select(x => x.AcceptedAt).SingleAsync());
+            Assert.Equal(pending.Id, await reader.OrganisationInvitations.Where(x => x.Id == invitation.Id).Select(x => x.InvitationStatusId).SingleAsync());
+            Assert.Equal(scenario == "new" ? 0 : 1, await reader.Users.CountAsync());
+            Assert.Empty(await reader.Customers.ToListAsync());
+            if (scenario != "new")
+            {
+                Assert.True(await reader.OrganisationMemberships.AnyAsync(x => x.OrganisationId == current.Id && x.IsCurrent));
+            }
+            return;
+        }
+
+        Result<string> result = await service.AcceptInvitation(request);
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(invited.Id, result.Value);
+        OrganisationInvitation stored = await reader.OrganisationInvitations.AsNoTracking().Include(x => x.InvitationStatus).SingleAsync(x => x.Id == invitation.Id);
+        Assert.Equal(AppConstants.InvitationStatuses.AcceptedCode, stored.InvitationStatus.Code);
+        Assert.NotNull(stored.AcceptedAt);
+        OrganisationMembership membership = await reader.OrganisationMemberships.AsNoTracking().SingleAsync(x => x.OrganisationId == invited.Id);
+        Assert.Equal(scenario == "new", membership.IsCurrent);
+        Assert.True(membership.Active);
+        Assert.True(await reader.UserRoles.AnyAsync(x => x.UserId == membership.UserId && x.OrganisationMembershipId == membership.Id && x.RoleId == role.Id));
+        if (scenario == "new")
+        {
+            Assert.True(await reader.Customers.AnyAsync(x => x.UserId == membership.UserId));
+        }
+        else
+        {
+            Assert.True(await reader.OrganisationMemberships.AnyAsync(x => x.UserId == membership.UserId && x.OrganisationId == current.Id && x.IsCurrent));
+        }
+        Assert.Equal(scenario == "new" ? 1 : 2, await reader.Organisations.CountAsync());
+        Assert.Empty(await reader.Subscriptions.ToListAsync());
+        Assert.Empty(await reader.OrganisationQrUsages.ToListAsync());
+    }
+
     [SqlServerTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -215,7 +853,8 @@ public class SqlServerSeedApplicationDataTests
         await using SeedDatabase database = new();
         await using NexoraDbContext context = database.CreateContext();
         await context.GetService<IMigrator>().MigrateAsync("20261215010246_AddOrganisationMembershipIsCurrent");
-        SeedOperation[] previous = SeedApplicationData.Operations.Where(x => x.Key != SeedingConstants.Operations.PlanEntitlementV1).ToArray();
+        SeedOperation[] previous = SeedApplicationData.Operations.Where(x => x.Key != SeedingConstants.Operations.PlanEntitlementV1
+            && x.Key != SeedingConstants.Operations.InvitationStatusV1 && x.Key != SeedingConstants.Operations.OrganisationInvitationPermissionsV1).ToArray();
         await SeedApplicationData.EnsurePopulated(context, Seed.Foundation, previous, CancellationToken.None);
 
         Plan plan = await context.Plans.SingleAsync();
@@ -1089,11 +1728,11 @@ public class SqlServerSeedApplicationDataTests
         Assert.Empty(await reader.UserClaims.ToListAsync());
         string[] claims = await reader.RoleClaims.Where(claim => claim.Role!.Code == SeedingConstants.Roles.SuperAdminCode)
             .Select(claim => claim.ClaimValue!).ToArrayAsync();
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(), claims.Order());
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(),
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users", "create-invitation", "create-invitations", "get-invitation", "get-invitations", "revoke-invitation", "resend-invitation", "get-invitation-statistics", "get-user-invitations", "get-organisation-invitations"]).Distinct().Order(), claims.Order());
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users", "create-invitation", "create-invitations", "get-invitation", "get-invitations", "revoke-invitation", "resend-invitation", "get-invitation-statistics", "get-user-invitations", "get-organisation-invitations"]).Distinct().Order(),
             (await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.PlatformCode).Select(x => x.ClaimValue).ToArrayAsync()).Order());
-        Assert.Equal(new[] { "get-organisation", "get-organisation-member", "get-organisation-members", "leave-organisation", "select-organisation", "toggle-organisation-member-status", "update-organisation" },
-            await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode).OrderBy(x => x.ClaimValue).Select(x => x.ClaimValue).ToArrayAsync());
+        Assert.Equal(new[] { "get-organisation", "get-organisation-member", "get-organisation-members", "leave-organisation", "select-organisation", "toggle-organisation-member-status", "update-organisation", "create-invitation", "create-invitations", "get-invitation", "get-invitations", "revoke-invitation", "resend-invitation", "get-invitation-statistics" }.Order(StringComparer.Ordinal),
+            (await reader.MenuClaims.Where(x => x.RoleType.Code == SeedingConstants.RoleTypes.OrganisationCode).Select(x => x.ClaimValue).ToArrayAsync()).Order(StringComparer.Ordinal));
         Assert.Equal(SeedApplicationData.Operations.Count, await reader.SeedHistory.CountAsync());
 
         development.Configuration["Seed:AdminUser:Password"] = $"Cc!7{Guid.NewGuid():N}";
@@ -1121,7 +1760,7 @@ public class SqlServerSeedApplicationDataTests
         Assert.False(await context.Database.CanConnectAsync());
         await context.Database.MigrateAsync();
         Assert.Equal(0, await production.ExecuteStartupAsync(StartupCommand.SeedReferenceData));
-        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "update-organisation", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "select-organisation", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "leave-organisation", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users"]).Distinct().Order(),
+        Assert.Equal(SeedingConstants.Administration.PermissionCodes.Concat(["update-staff", "update-organisation", "toggle-staff-status", "toggle-organisation-status", "get-staff", "get-audit-trails", "get-organisation", "create-staff", "get-user-organisations", "select-organisation", "get-organisations", "get-organisation-members", "get-organisation-member", "toggle-organisation-member-status", "get-organisation-statistics", "leave-organisation", "create-staffs", "get-staffs", "get-staff-statistics", "get-users", "get-user", "get-user-statistics", "toggle-user-status", "toggle-users-status", "unlock-user", "unlock-users", "create-invitation", "create-invitations", "get-invitation", "get-invitations", "revoke-invitation", "resend-invitation", "get-invitation-statistics", "get-user-invitations", "get-organisation-invitations"]).Distinct().Order(),
             (await context.MenuClaims.Select(x => x.ClaimValue).Distinct().ToListAsync()).Order());
         Assert.Equal(SeedApplicationData.Operations.Count, await context.SeedHistory.CountAsync());
         await using AsyncServiceScope scope = production.Services.CreateAsyncScope();
@@ -1772,6 +2411,25 @@ public class SqlServerSeedApplicationDataTests
 
             return ValueTask.FromResult(result);
         }
+    }
+
+    private sealed class InvitationQueue(SeedDatabase database) : IBackgroundTaskQueue
+    {
+        internal List<OrganisationInvitationEmailRequest> CommittedRequests { get; } = [];
+
+        public string Enqueue<TTask, TRequest>(TRequest request) where TTask : class, IBackgroundTask<TRequest>
+        {
+            OrganisationInvitationEmailRequest invitation = Assert.IsType<OrganisationInvitationEmailRequest>(request);
+            using NexoraDbContext context = database.CreateContext();
+            byte[] expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(invitation.Token));
+            byte[] storedHash = context.OrganisationInvitations.AsNoTracking().Where(x => x.Id == invitation.InvitationId).Select(x => x.TokenHash).Single();
+            Assert.Equal(expectedHash, storedHash);
+            CommittedRequests.Add(invitation);
+            return invitation.InvitationId;
+        }
+
+        public IReadOnlyCollection<string> EnqueueRange<TTask, TRequest>(IEnumerable<TRequest> requests) where TTask : class, IBackgroundTask<TRequest> =>
+            requests.Select(Enqueue<TTask, TRequest>).ToList();
     }
 
     private sealed class SeedDatabase : IAsyncDisposable

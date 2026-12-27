@@ -138,5 +138,50 @@ namespace Shared.Application.Extensions
 
             return emailData;
         }
+
+        public static EmailDataRequest OrganisationInvitationEmailData(EmailRequest request)
+        {
+            MimeMessage emailMessage = new();
+
+            MailboxAddress from = new MailboxAddress(request.FromName, request.FromEmail!);
+            emailMessage.From.Add(from);
+
+            MailboxAddress to = new MailboxAddress(request.ToName, request.ToEmail!);
+            emailMessage.To.Add(to);
+
+            emailMessage.Subject = "Organisation Invitation";
+            emailMessage.Date = DateTime.Now;
+
+            string templatePath = EmailTemplatePath.Default.GetStringValue();
+            string mailText = GetFilePath(templatePath);
+
+            string encodedInvitationId = MessageEncoder.EncodeString(request.InvitationId!);
+            string encodedInvitationToken = MessageEncoder.EncodeString(request.InvitationToken!);
+
+            string url = $"{request.AppUrl?.TrimEnd('/')}/organisation_invitation?q={Uri.EscapeDataString(encodedInvitationId)}&w={Uri.EscapeDataString(encodedInvitationToken)}&i=oi";
+
+            string? organisationName = WebUtility.HtmlEncode(request.OrganisationName);
+            string? roleName = WebUtility.HtmlEncode(request.RoleName);
+
+            string expiration = request.InvitationExpiresAt?.UtcDateTime.ToString("dd-MM-yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+
+            mailText = mailText.Replace("[Header]", $"Hello {WebUtility.HtmlEncode(request.ToName)},");
+            mailText = mailText.Replace("[Body]", $"You have been invited to join {organisationName} as {roleName}.\nClick on the button below to view and respond to your invitation.\nThis invitation expires on {expiration} UTC.");
+            mailText = mailText.Replace("[Button-Text]", "View Invitation");
+            mailText = mailText.Replace("[intro]", "You have been invited to join an organisation on Nexora");
+            mailText = mailText.Replace("[url]", WebUtility.HtmlEncode(url));
+
+            BodyBuilder bodyBuilder = new()
+            {
+                HtmlBody = mailText
+            };
+
+            emailMessage.Body = bodyBuilder.ToMessageBody();
+
+            return new EmailDataRequest
+            {
+                MessageBody = emailMessage
+            };
+        }
     }
 }

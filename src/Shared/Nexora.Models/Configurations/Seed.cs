@@ -34,6 +34,15 @@ public sealed class Seed
         (SeedingConstants.QrCodeTypes.DynamicCode, SeedingConstants.QrCodeTypes.DynamicName)
     ]);
 
+    public IReadOnlyList<(string Code, string Name)> InvitationStatuses { get; init; } = Array.AsReadOnly<(string Code, string Name)>(
+    [
+        (AppConstants.InvitationStatuses.PendingCode, "Pending"),
+        (AppConstants.InvitationStatuses.AcceptedCode, "Accepted"),
+        (AppConstants.InvitationStatuses.DeclinedCode, "Declined"),
+        (AppConstants.InvitationStatuses.RevokedCode, "Revoked"),
+        (AppConstants.InvitationStatuses.ExpiredCode, "Expired")
+    ]);
+
     public IReadOnlyList<(string Code, string Name)> SubscriptionStatuses { get; init; } = Array.AsReadOnly<(string Code, string Name)>(
     [
         (SeedingConstants.SubscriptionStatuses.TrialCode, SeedingConstants.SubscriptionStatuses.TrialName),

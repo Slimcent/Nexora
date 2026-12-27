@@ -9,8 +9,11 @@ SubscriptionManagement models tenants, membership roles, organisation role grant
 | Entity and table | Purpose and columns | Keys, indexes and constraints |
 | --- | --- | --- |
 | `Organisation`, `Organisations` | Tenant and business account. Required `Name` (`nvarchar(200)`) and optional `Description` (`nvarchar(1000)`). | PK `Id` (`varchar(36)`, generated in C#). |
-| `OrganisationInvitation`, `OrganisationInvitations` | Required `OrganisationId` and optional selected `RoleId` (`varchar(36)`), required `Email` (`nvarchar(256)`), required `TokenHash` (`binary(32)`), required `ExpiresAt` and optional `AcceptedAt` (`datetimeoffset`), and shared tracking columns. | PK `Id` (`varchar(36)`). Both FKs restrict deletion. Token hash is unique. Organisation and email form a composite index. Expiry is indexed. |
+| `OrganisationInvitation`, `OrganisationInvitations` | Required `OrganisationId` and `RoleId` (`varchar(36)`), required `InvitationStatusId` (`bigint`), required `Email` (`nvarchar(256)`), required `TokenHash` (`binary(32)`), required `ExpiresAt` and optional `AcceptedAt` (`datetimeoffset`), and shared tracking columns. | PK `Id` (`varchar(36)`). The Organisation, role and status FKs restrict deletion. Token hash is unique. Organisation and email form a composite index. Role, status and expiry are indexed. |
+| `InvitationStatus`, `InvitationStatuses` | Required `Code` (`varchar(64)`, case-insensitive), `Name` (`nvarchar(50)`), `IsSystemDefined` and shared tracking columns. | Generated PK `Id` (`bigint`). Code and name each have a unique index. |
 | `OrganisationMembership`, `OrganisationMemberships` | Connects a user to an Organisation. Its role is assigned through `AspNetUserRoles`. | GUID string PK `Id` and alternate key `(Id, UserId)`. Required Organisation and user FKs restrict deletion. Filtered indexes permit one active membership per user per Organisation and one current membership per user. |
+
+Migration `20261227004131_AddOrganisationInvitationStatuses` adds the status table and makes the selected role required. See the [invitation migration, backfill and rollback instructions](../subscriptionManagement/development/004-organisation-invitations.md#database-migration).
 
 ## Business rules
 
@@ -20,7 +23,7 @@ Role grants come from `AspNetRoleClaims` for the assigned role. Direct Organisat
 
 Foreign keys ensure referenced rows exist. All role assignments use `AspNetUserRoles`. Organisation assignments reference a membership, and Platform assignments have a null membership. Serializable transactions protect the final active Owner when replacing roles.
 
-Registration validates the active Organisation Owner role, Customer user type, FREE plan and its entitlement, and Active subscription status before account creation. The existing Identity callback stages the Organisation, active current membership with an Owner role assignment, current FREE subscription with no end date and one active QR usage record with both counters at zero. Persistence or commit failure rolls the entire graph back. The email job is queued after commit. Assignments and protected claim operations validate the requested Organisation against the caller's selected Organisation. Membership replacement preserves the final active Owner. The Organisation navigation also exposes subscriptions, invitations, blacklist entries, QR codes and usage, and idempotency records.
+Registration validates the active Organisation Owner role, Customer user type, FREE plan and its entitlement, and Active subscription status before account creation. The existing Identity callback stages the Customer record, Organisation, active current membership with an Owner role assignment, current FREE subscription with no end date and one active QR usage record with both counters at zero. Persistence or commit failure rolls the entire graph back. The email job is queued after commit. Assignments and protected claim operations validate the requested Organisation against the caller's selected Organisation. Membership replacement preserves the final active Owner. The Organisation navigation also exposes subscriptions, invitations, blacklist entries, QR codes and usage, and idempotency records.
 
 ## Entity relationship diagram
 
@@ -29,14 +32,16 @@ erDiagram
     OrganisationInvitations {
         varchar Id PK
         varchar OrganisationId FK
-        varchar RoleId FK "Optional"
+        varchar RoleId FK
+        bigint InvitationStatusId FK
         nvarchar Email
         binary TokenHash UK
         datetimeoffset ExpiresAt
         datetimeoffset AcceptedAt "Optional"
     }
     Organisations ||--o{ OrganisationInvitations : issues
-    AspNetRoles o|--o{ OrganisationInvitations : selects
+    AspNetRoles ||--o{ OrganisationInvitations : selects
+    InvitationStatuses ||--o{ OrganisationInvitations : classifies
     Organisations {
         varchar(36) Id PK
     }

@@ -138,4 +138,30 @@ public static class AppConstants
         public const string MaleCode = "MALE";
         public const string FemaleCode = "FEMALE";
     }
+
+    public static class InvitationEndpoints
+    {
+        public const string CreateInvitation = "create-invitation";
+        public const string CreateInvitations = "create-invitations";
+        public const string GetInvitation = "get-invitation";
+        public const string GetInvitations = "get-invitations";
+        public const string GetMyInvitations = "get-my-invitations";
+        public const string GetUserInvitations = "get-user-invitations";
+        public const string ValidateInvitation = "validate-invitation";
+        public const string AcceptInvitation = "accept-invitation";
+        public const string DeclineInvitation = "decline-invitation";
+        public const string RevokeInvitation = "revoke-invitation";
+        public const string ResendInvitation = "resend-invitation";
+        public const string GetInvitationStatistics = "get-invitation-statistics";
+        public const string GetOrganisationInvitations = "get-organisation-invitations";
+    }
+
+    public static class InvitationStatuses
+    {
+        public const string PendingCode = "PENDING";
+        public const string AcceptedCode = "ACCEPTED";
+        public const string DeclinedCode = "DECLINED";
+        public const string RevokedCode = "REVOKED";
+        public const string ExpiredCode = "EXPIRED";
+    }
 }

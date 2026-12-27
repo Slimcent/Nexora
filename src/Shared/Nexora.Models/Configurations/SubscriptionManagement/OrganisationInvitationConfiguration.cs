@@ -11,10 +11,12 @@ public class OrganisationInvitationConfiguration : IEntityTypeConfiguration<Orga
     {
         builder.ToTable("OrganisationInvitations");
         builder.HasKey(x => x.Id);
+
         builder.Property(x => x.Id).HasMaxLength(36).IsUnicode(false).ValueGeneratedNever();
         builder.Property(x => x.OrganisationId).HasMaxLength(36).IsUnicode(false).IsRequired();
         builder.Property(x => x.Email).HasMaxLength(256).IsRequired();
-        builder.Property(x => x.RoleId).HasMaxLength(36).IsUnicode(false).IsRequired(false);
+        builder.Property(x => x.RoleId).HasMaxLength(36).IsUnicode(false).IsRequired();
+        builder.Property(x => x.InvitationStatusId).IsRequired();
         builder.Property(x => x.TokenHash).HasColumnType("binary(32)").IsRequired();
         builder.Property(x => x.ExpiresAt).IsRequired();
 
@@ -24,6 +26,7 @@ public class OrganisationInvitationConfiguration : IEntityTypeConfiguration<Orga
 
         builder.HasOne(x => x.Organisation).WithMany(principal => principal.Invitations).HasForeignKey(x => x.OrganisationId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Role).WithMany(principal => principal.OrganisationInvitations).HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.InvitationStatus).WithMany(principal => principal.Invitations).HasForeignKey(x => x.InvitationStatusId).OnDelete(DeleteBehavior.Restrict);
 
         TrackerProperties.Configure(builder);
     }

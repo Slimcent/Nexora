@@ -47,7 +47,10 @@ public static class SeedApplicationData
         new(SeedingConstants.Operations.OrganisationMembershipPermissionsV1, SeedAdministrationData.SeedOrganisationMembershipPermissions,
             SeedingConstants.Operations.ScopedMenuClaimsV1),
         new(SeedingConstants.Operations.StaffAndUserManagementPermissionsV1, SeedAdministrationData.SeedStaffAndUserManagementPermissions,
-            SeedingConstants.Operations.OrganisationMembershipPermissionsV1)
+            SeedingConstants.Operations.OrganisationMembershipPermissionsV1),
+        new(SeedingConstants.Operations.InvitationStatusV1, SeedInvitationStatusData.SeedInvitationStatuses),
+        new(SeedingConstants.Operations.OrganisationInvitationPermissionsV1, SeedAdministrationData.SeedOrganisationInvitationPermissions,
+            SeedingConstants.Operations.ScopedMenuClaimsV1)
     ]);
 
     public static Task EnsurePopulated(NexoraDbContext context, Seed? definitions = null, CancellationToken cancellationToken = default) =>

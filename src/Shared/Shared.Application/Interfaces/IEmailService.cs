@@ -10,5 +10,6 @@ namespace Shared.Application.Interfaces
         Task<Result<string>> SendChangeEmail(ChangeEmailRequest request);
         Task SendChangeEmail(SendChangeEmailRequest request);
         Task SendCreateUserEmail(CreateUserEmailRequest request);
+        Task SendOrganisationInvitationEmail(OrganisationInvitationEmailRequest request);
     }
 }

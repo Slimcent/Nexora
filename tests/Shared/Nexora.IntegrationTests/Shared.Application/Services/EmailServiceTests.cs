@@ -81,6 +81,42 @@ public class EmailServiceTests
             });
     }
 
+    [Fact]
+    public async Task InvitationJobRendersTheOfferAndUtcExpiration()
+    {
+        using SqliteTestDatabase database = new();
+        ServiceCollection services = new();
+        services.AddLogging();
+        services.AddSharedServices(new ConfigurationBuilder().Build());
+        services.AddScoped<NexoraDbContext>(_ => database.CreateContext());
+        services.AddIdentityCore<ApplicationUser>().AddRoles<ApplicationRole>().AddEntityFrameworkStores<NexoraDbContext>();
+        services.AddSingleton(new EmailSettings { SenderName = "Nexora", SenderEmail = "sender@example.test", AppUrl = "https://app.example.test" });
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        await using AsyncServiceScope scope = provider.CreateAsyncScope();
+        RecordingEmailService mail = new(scope.ServiceProvider.GetRequiredService<IServiceFactory>());
+        SendOrganisationInvitationEmailTask task = new(mail);
+        OrganisationInvitationEmailRequest request = new()
+        {
+            InvitationId = Guid.NewGuid().ToString("D"),
+            Email = "invitee@example.test",
+            OrganisationName = "Alpha & Beta",
+            RoleName = "member",
+            Token = "controlled-job-token",
+            ExpiresAt = new DateTimeOffset(2026, 12, 21, 17, 15, 0, TimeSpan.FromHours(2))
+        };
+
+        await task.ExecuteAsync(request);
+
+        MimeMessage message = Assert.Single(mail.Messages);
+        Assert.Equal(request.Email, Assert.Single(message.To.Mailboxes).Address);
+        Assert.Contains("Alpha &amp; Beta", message.HtmlBody);
+        Assert.Contains("member", message.HtmlBody);
+        Assert.Contains("21-12-2026 15:15 UTC", message.HtmlBody);
+        Assert.Contains("/organisation_invitation?q=", message.HtmlBody);
+        Assert.Contains("View Invitation", message.HtmlBody);
+        Assert.DoesNotContain(request.Token, message.HtmlBody);
+    }
+
     private sealed class RecordingEmailService(IServiceFactory factory) : EmailService(factory)
     {
         public List<MimeMessage> Messages { get; } = [];
